@@ -150,6 +150,8 @@ def serve(
     now_fn = now_fn or (lambda: datetime.now(ET))
     notify = notify_fn or _email_failure
     init_db(settings.db_path)
+    # Before the first job too: the catch-up pass after a new install can take an hour.
+    _beat(settings, role)
     streak: dict[str, int] = {}
     ticks = 0
     while max_ticks is None or ticks < max_ticks:
@@ -175,11 +177,16 @@ def serve(
                         f"{role}: job '{job.name}' failed {streak[job.name]} times in a row "
                         f"(rc={outcome.return_code}).\n\n{outcome.stderr_tail}",
                     )
-        path = heartbeat_path(settings, role)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.touch()
+            _beat(settings, role)
+        _beat(settings, role)
         if max_ticks is None or ticks < max_ticks:
             time.sleep(tick_s)
+
+
+def _beat(settings: Settings, role: str) -> None:
+    path = heartbeat_path(settings, role)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.touch()
 
 
 def _email_failure(settings: Settings, message: str) -> None:

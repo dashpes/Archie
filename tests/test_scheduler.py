@@ -102,6 +102,18 @@ def _fake_run(returncode: int):
     return _run
 
 
+def test_heartbeat_exists_before_the_first_job_ends(tmp_path):
+    settings, ages = _settings(tmp_path), []
+
+    def run_fn(*_a, **_k):
+        ages.append(scheduler.heartbeat_age_s(settings, "data"))
+        return SimpleNamespace(returncode=0, stderr="")
+
+    serve([Job("slow", ["x"], every(60))], role="data", settings=settings,
+          now_fn=lambda: MON_0800, run_fn=run_fn, max_ticks=1)
+    assert ages[0] is not None
+
+
 def test_serve_runs_due_jobs_records_them_and_heartbeats(tmp_path):
     settings = _settings(tmp_path)
     jobs = [Job("a", ["a"], every(60)), Job("b", ["b"], daily_at(23, 59))]

@@ -24,7 +24,8 @@ services:
     <<: *app
     command: ["investment-data", "serve"]
     healthcheck:
-      test: ["CMD", "investment-data", "health", "data", "300"]
+      # Longer than the longest job timeout: there is no heartbeat while a job runs.
+      test: ["CMD", "investment-data", "health", "data", "3900"]
       interval: 60s
       timeout: 10s
       retries: 3
