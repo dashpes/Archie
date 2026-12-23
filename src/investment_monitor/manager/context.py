@@ -27,6 +27,11 @@ from investment_monitor.storage import (
 FACTORS = ("value", "growth", "quality", "momentum", "sentiment")
 _SCORE_MAX_AGE_DAYS = 5
 _HEADLINES = 5
+# Stored figures that the scores are made from, so that a sell condition can name one.
+_FUNDAMENTALS = (
+    "pe_ratio", "ps_ratio", "revenue_growth_yoy", "eps_growth_yoy", "roe", "profit_margin",
+    "debt_to_equity", "dividend_yield", "payout_ratio", "free_cash_flow", "market_cap",
+)
 
 
 def pick_candidates(
@@ -57,10 +62,11 @@ def weighted_score(row: TickerScore, engine: dict[str, float]) -> float | None:
 
 
 def describe(session: Session, ticker: str, today: date, splits: Splits) -> dict:
-    """Facts about one name: scores, returns, news, filings, insider clusters."""
+    """Facts about one name: scores, fundamentals, returns, news, filings, insider clusters."""
     since = datetime.combine(today - timedelta(days=14), datetime.min.time())
     score = latest_score(session, ticker)
     snapshot = latest_snapshot(session, ticker)
+    figures = (snapshot.data or {}) if snapshot else {}
     news = session.scalars(
         select(NewsItem)
         .where(NewsItem.ticker == ticker, NewsItem.published_at >= since)
@@ -81,9 +87,13 @@ def describe(session: Session, ticker: str, today: date, splits: Splits) -> dict
     )
     return {
         "ticker": ticker,
-        "sector": (snapshot.data or {}).get("sector") if snapshot else None,
+        "sector": figures.get("sector"),
         "scores_0_to_100": {f: _round(getattr(score, f)) for f in FACTORS} if score else None,
         "score_date": str(score.as_of) if score else None,
+        "fundamentals": {
+            f: float(f"{figures[f]:.4g}") for f in _FUNDAMENTALS if figures.get(f) is not None
+        },
+        "fundamentals_date": str(snapshot.as_of) if snapshot else None,
         "return_pct": _returns(session, ticker, today, splits),
         "headlines": [
             {"date": str(n.published_at.date()), "label": n.sentiment, "text": n.headline[:200]}
@@ -99,7 +109,7 @@ def describe(session: Session, ticker: str, today: date, splits: Splits) -> dict
 
 def build(
     session: Session, account: AccountState, ledger: Ledger, candidates: list[str], today: date,
-    splits: Splits,
+    splits: Splits, indicators: dict[str, dict],
 ) -> dict:
     """The full briefing for one decision run."""
     return {
@@ -108,6 +118,7 @@ def build(
             "total_value": _round(account.total_value, 2),
             "cash": _round(account.settled_cash, 2),
         },
+        "market_indicators": indicators,
         "holdings": [
             {
                 **describe(session, p.symbol, today, splits),

@@ -21,6 +21,7 @@ from investment_monitor.robo.config import ManagerConfig, RoboCaps, RoboConfig
 from investment_monitor.robo.control import reset_peak
 from investment_monitor.robo.models import AccountState, Position
 from investment_monitor.storage import (
+    FundamentalsSnapshot,
     LlmCall,
     ManagerDecision,
     Price,
@@ -61,6 +62,13 @@ def headline_requests(monkeypatch):
     monkeypatch.setattr("investment_monitor.manager.market.store_headlines",
                         lambda _settings, tickers: asked.append(tickers))
     return asked
+
+
+@pytest.fixture(autouse=True)
+def indicators(monkeypatch):
+    levels = {"wti_crude_usd_per_barrel": {"latest": 81.43, "30_day_high": 84.34}}
+    monkeypatch.setattr("investment_monitor.manager.market.yahoo_indicators", lambda _day: levels)
+    return levels
 
 
 def no_splits(tickers):
@@ -131,6 +139,22 @@ def test_paper_buy_is_filled_and_shows_up_as_a_holding(settings, config, headlin
     assert [c["ticker"] for c in briefing["candidates"]] == ["BBB"]
     assert float(result.total_value) == pytest.approx(10_059.67, abs=0.01)
     assert headline_requests[1] == ["AAA", "BBB"]
+
+
+def test_briefing_has_market_levels_and_company_figures(settings, config, indicators):
+    with get_session() as session:
+        session.add(FundamentalsSnapshot(
+            ticker="AAA", as_of=MONDAY.date(),
+            data={"sector": "Energy", "free_cash_flow": 5560249856.0, "peg_ratio": 0.4, "roe": None},
+        ))
+    claude = FakeClaude(answer())
+    decide(settings, config, claude)
+    briefing = json.loads(claude.requests[0]["messages"][0]["content"])
+    assert briefing["market_indicators"] == indicators
+    names = {c["ticker"]: c for c in briefing["candidates"]}
+    assert names["AAA"]["sector"] == "Energy"
+    assert names["AAA"]["fundamentals"] == {"free_cash_flow": 5.56e9}
+    assert names["BBB"]["fundamentals"] == {}
 
 
 def test_runs_once_per_day(settings, config):

@@ -19,7 +19,12 @@ Archie is a two-part system that runs in Docker on a home server.
 
 The service sends at most 5 requests per second to the SEC, which is half of the permitted rate. It downloads the Form 4 filings of each day one time. The first run reads 7 trading days and takes about 15 minutes.
 
-The bot also fetches the Yahoo Finance headlines of each name in its briefing, immediately before the decision.
+Immediately before the decision, the bot also fetches this data from Yahoo Finance:
+
+- The headlines of each name in the briefing.
+- The market indicators: WTI crude, natural gas, gold, copper, the 3-month and 10-year Treasury yields, the US dollar index, the VIX, and the S&P 500.
+
+The bot does not store the indicators. If an indicator has no value from the last five days, the bot leaves it out of the briefing.
 
 After the daily collection, the service labels new headlines bullish, bearish, or neutral, runs the confluence detector, and scores every universe member from stored data. Scores are numeric and deterministic: five factors mapped through fixed bands, then a weighted mean. Retention runs on Sunday at 04:00 ET.
 
@@ -110,7 +115,7 @@ The bot runs at 10:30 ET on each trading day. If that run fails, it tries again 
 
 1. The bot calculates the account from its own orders (paper) or reads it from Public.com (live).
 2. It selects candidates from the S&P 500 and the Nasdaq-100 by a weighted factor score.
-3. It sends one briefing to Claude: the holdings, the candidates, the scores, the news, the filings, and its own earlier reasons.
+3. It sends one briefing to Claude: the holdings, the candidates, the scores, the fundamentals, the market indicators, the news, the filings, and its own earlier reasons.
 4. Claude gives a call for each holding and for each candidate that it wants to buy.
 5. Code drops each call that breaks a limit. Then the guardrail gate examines each order.
 6. The bot records each call, its reason, and its result.
