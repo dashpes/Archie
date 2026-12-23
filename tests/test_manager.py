@@ -54,6 +54,15 @@ class FakeClaude:
         yield SimpleNamespace(get_final_message=lambda: response)
 
 
+@pytest.fixture(autouse=True)
+def headline_requests(monkeypatch):
+    """No network: record which names the run wants headlines for."""
+    asked = []
+    monkeypatch.setattr("investment_monitor.manager.market.store_headlines",
+                        lambda _settings, tickers: asked.append(tickers))
+    return asked
+
+
 def no_splits(tickers):
     return {t: [] for t in tickers}
 
@@ -107,7 +116,7 @@ def outcomes(run_id):
 # --- the decision run ------------------------------------------------------------------
 
 
-def test_paper_buy_is_filled_and_shows_up_as_a_holding(settings, config):
+def test_paper_buy_is_filled_and_shows_up_as_a_holding(settings, config, headline_requests):
     result = decide(settings, config, FakeClaude(answer(("AAA", "buy"))))
     assert (result.status, result.num_placed, result.dry_run) == ("completed", 1, True)
 
@@ -121,6 +130,7 @@ def test_paper_buy_is_filled_and_shows_up_as_a_holding(settings, config):
     assert held["invalidation"] == "Margins fall."
     assert [c["ticker"] for c in briefing["candidates"]] == ["BBB"]
     assert float(result.total_value) == pytest.approx(10_059.67, abs=0.01)
+    assert headline_requests[1] == ["AAA", "BBB"]
 
 
 def test_runs_once_per_day(settings, config):

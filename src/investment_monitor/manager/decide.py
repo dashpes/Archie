@@ -188,6 +188,7 @@ def _run(settings, config, client, now_et, now_utc, live_broker, quotes, splits,
         account = broker.get_account_state()
     _check_account(account, prices)
     candidates = [t for t in candidates if t in prices]
+    market.store_headlines(settings, [*held, *candidates])
     result.account_id = account.account_id
     result.total_value, result.settled_cash = account.equity, account.settled_cash
     audit.run_start(dry_run=paper, account_id=account.account_id,

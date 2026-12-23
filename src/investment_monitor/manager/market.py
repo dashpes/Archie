@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import date, timezone
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 import yfinance as yf
+from loguru import logger
 
-from investment_monitor.storage import Price
+from investment_monitor.collectors.news import NewsCollector
+from investment_monitor.config import Settings
+from investment_monitor.storage import Price, get_session
 
 ET = ZoneInfo("America/New_York")
 
@@ -34,6 +38,16 @@ def yahoo_quotes(tickers: list[str], today: date) -> dict[str, Decimal]:
             continue
         out[ticker] = Decimal(str(round(float(closes.iloc[-1]), 4)))
     return out
+
+
+def store_headlines(settings: Settings, tickers: list[str]) -> None:
+    """Fetch the latest headlines for the names in the briefing. A failure is not fatal."""
+    try:
+        with get_session() as session:
+            added = asyncio.run(NewsCollector(session, settings).collect_headlines(tickers))
+        logger.info("stored {n} new headlines for {t} names", n=added, t=len(tickers))
+    except Exception as exc:  # noqa: BLE001 - old headlines are better than no decision
+        logger.warning("headlines failed: {e}", e=exc)
 
 
 def yahoo_splits(tickers: list[str]) -> Splits:

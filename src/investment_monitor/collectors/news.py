@@ -205,7 +205,7 @@ class NewsCollector(BaseCollector):
                 continue
 
             text = f"{headline} {entry.get('summary', '')}"
-            tickers = self._extract_tickers(text)
+            tickers = self._extract_tickers(text) or self._tagged_tickers(entry)
             if not tickers:
                 continue  # broad keeps items with a RESOLVABLE ticker, not all noise
 
@@ -229,6 +229,39 @@ class NewsCollector(BaseCollector):
                     )
                 )
                 added += 1
+        return added
+
+    @staticmethod
+    def _tagged_tickers(entry: dict[str, Any]) -> list[str]:
+        """US tickers from the RSS category tags, which is where Seeking Alpha puts them.
+
+        A foreign listing has a suffix there ("ge:ca") and is left out.
+        """
+        terms = [str(t.get("term") or "").upper() for t in entry.get("tags", [])]
+        symbols = [t.replace(".", "-") for t in terms if re.fullmatch(r"[A-Z]{1,5}(\.[A-Z])?", t)]
+        return [s for s in dict.fromkeys(symbols) if not is_junk_ticker(s)]
+
+    async def collect_headlines(self, tickers: list[str]) -> int:
+        """Store the Yahoo headlines of each ticker. One failed feed does not stop the rest."""
+        template = next(f["url"] for f in self.DEFAULT_FEEDS if f["per_ticker"])
+        added = 0
+        for ticker in tickers:
+            await self._rate_limit()
+            try:
+                entries = self._parse_feed(template.format(ticker=ticker))
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"{self.name}: no headlines for {ticker}: {e}")
+                continue
+            # One article can be in the feed of several tickers, and the url is unique.
+            rows = {f"{e['link']}#{ticker}": e for e in entries if e.get("link") and e.get("title")}
+            for url, entry in rows.items():
+                if not news_exists(self.session, url):
+                    self.session.add(NewsItem(
+                        ticker=ticker, headline=entry["title"], source="Yahoo Finance", url=url,
+                        published_at=self._parse_published_date(entry),
+                    ))
+                    added += 1
+            self.session.commit()
         return added
 
     def _extract_tickers(self, text: str) -> list[str]:

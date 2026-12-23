@@ -17,6 +17,10 @@ Archie is a two-part system that runs in Docker on a home server.
 | Wikipedia | S&P 500 and Nasdaq-100 membership | Sunday, 05:00 ET |
 | Yahoo Finance | Fundamentals for the stalest universe members, 150 per run | Daily, 05:30 ET |
 
+The service sends at most 5 requests per second to the SEC, which is half of the permitted rate. It downloads the Form 4 filings of each day one time. The first run reads 7 trading days and takes about 15 minutes.
+
+The bot also fetches the Yahoo Finance headlines of each name in its briefing, immediately before the decision.
+
 After the daily collection, the service labels new headlines bullish, bearish, or neutral, runs the confluence detector, and scores every universe member from stored data. Scores are numeric and deterministic: five factors mapped through fixed bands, then a weighted mean. Retention runs on Sunday at 04:00 ET.
 
 ## Install
