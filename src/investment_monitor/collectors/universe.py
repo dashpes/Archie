@@ -31,7 +31,7 @@ class UniverseCollector(BaseCollector):
 
     # Wikipedia URLs for index constituents
     SP500_URL = "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies"
-    NASDAQ100_URL = "https://en.wikipedia.org/wiki/Nasdaq-100"
+    NASDAQ100_URL = "https://en.wikipedia.org/wiki/List_of_NASDAQ-100_companies"
 
     def __init__(
         self,
@@ -327,6 +327,8 @@ class UniverseCollector(BaseCollector):
         if self._collect_sp500:
             try:
                 sp500_tickers = await self.collect_sp500()
+                if not sp500_tickers:
+                    raise ValueError("the page has no constituents table")
                 records, save_errors = self._save_candidates(sp500_tickers, "sp500")
                 records_collected += records
                 errors.extend(save_errors)
@@ -340,6 +342,8 @@ class UniverseCollector(BaseCollector):
         if self._collect_nasdaq100:
             try:
                 nasdaq_tickers = await self.collect_nasdaq100()
+                if not nasdaq_tickers:
+                    raise ValueError("the page has no constituents table")
                 records, save_errors = self._save_candidates(nasdaq_tickers, "nasdaq100")
                 records_collected += records
                 errors.extend(save_errors)
@@ -349,8 +353,8 @@ class UniverseCollector(BaseCollector):
                 logger.error(error_msg)
                 errors.append(error_msg)
 
-        # Only a clean, complete pass may demote absent names: a failed index scrape
-        # must not mark half the universe as dropped.
+        # Only a clean, complete pass may demote absent names: a failed or empty index
+        # scrape must not mark half the universe as dropped.
         if all_tickers and not errors:
             dropped = mark_universe(self.session, set(all_tickers))
             if dropped:

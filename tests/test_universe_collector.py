@@ -294,7 +294,11 @@ class TestUniverseMembership:
         assert flags == {"OLD": False, "AAPL": True, "OLD2": True}
 
     @pytest.mark.asyncio
-    async def test_failed_collect_never_demotes(self, tmp_path):
+    @pytest.mark.parametrize("nasdaq", [
+        {"side_effect": RuntimeError("wiki 403")},
+        {"return_value": []},  # the page moved or its layout changed
+    ])
+    async def test_failed_collect_never_demotes(self, tmp_path, nasdaq):
         from investment_monitor.storage import StockCandidate, get_session, init_db
 
         init_db(tmp_path / "u.db")
@@ -303,7 +307,7 @@ class TestUniverseMembership:
         with get_session() as s:
             collector = UniverseCollector(s, Settings(_env_file=None), collect_sp500=True, collect_nasdaq100=True)
             with patch.object(collector, "collect_sp500", return_value=["AAPL"]):
-                with patch.object(collector, "collect_nasdaq100", side_effect=RuntimeError("wiki 403")):
+                with patch.object(collector, "collect_nasdaq100", **nasdaq):
                     result = await collector.collect([])
         assert not result.success
         with get_session() as s:
