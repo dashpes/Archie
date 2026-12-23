@@ -41,16 +41,36 @@ class RoboCaps(BaseModel):
     max_per_name_weight: float = Field(default=1.0, gt=0, le=1.0)
 
 
+class ManagerConfig(BaseModel):
+    """Limits for the money manager. The manager cannot change these.
+
+    What it can change is in ``manager/playbook.py``.
+    """
+
+    model: str = "claude-opus-5-6"
+    decision_effort: str = "medium"
+    review_effort: str = "high"
+    # Claude calls stop for the rest of the month at this list-price spend.
+    monthly_api_budget_usd: float = Field(default=20.0, gt=0, le=500)
+    # Starting cash of the paper account.
+    paper_cash: float = Field(default=10_000.0, gt=0)
+    max_new_buys_per_week: int = Field(default=3, ge=0, le=25)
+    # Fall from the peak that stops all buys until `investment-robo resume-buying`.
+    max_drawdown_pct: float = Field(default=0.25, gt=0, lt=1.0)
+
+
 class RoboConfig(BaseModel):
     """Validated bot configuration (from ``config/robo.yaml``)."""
 
-    # Symbols the gate will allow trading.
+    # Symbols the gate will allow trading. The manager builds this per run from the
+    # index universe; a list here narrows it further.
     allowlist: list[str] = Field(default_factory=list)
     # Symbols the gate must never BUY (sells/exits always allowed). Operator-curated;
     # the system also auto-learns broker-refused, un-buyable names into a separate
     # persisted learned blocklist (see robo/blocklist.py). Union of both is enforced.
     blocklist: list[str] = Field(default_factory=list)
     caps: RoboCaps = Field(default_factory=RoboCaps)
+    manager: ManagerConfig = Field(default_factory=ManagerConfig)
     # Safety: simulate everything and place no real orders when True. Default True.
     dry_run: bool = True
     # Only PLACE live orders during US market hours.

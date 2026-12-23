@@ -71,6 +71,7 @@ from .insight_operations import (
     save_finding,
 )
 from .job_models import JobRun, last_job_success, record_job_run
+from .manager_models import LlmCall, ManagerDecision, PlaybookChange, PlaybookVersion
 from .retention import RetentionConfig, prune_old_data
 
 __all__ = [
@@ -149,6 +150,11 @@ __all__ = [
     # Retention / cleanup
     "RetentionConfig",
     "prune_old_data",
+    # Money manager
+    "PlaybookVersion",
+    "PlaybookChange",
+    "ManagerDecision",
+    "LlmCall",
     # Scheduler job runs
     "JobRun",
     "record_job_run",

@@ -31,7 +31,7 @@ if TYPE_CHECKING:
 
 # Statuses that mean "this run did not complete normally" — always worth a ping,
 # regardless of mode (a silently dead or refused trader is the worst outcome).
-_ERROR_STATUSES = {"failed", "refused", "errored"}
+_ERROR_STATUSES = {"failed", "refused", "errored", "over_budget"}
 
 
 # --- channel + send (fail-open) ---------------------------------------------------
@@ -243,7 +243,7 @@ def notify_run(result: RebalanceResult, settings: Settings) -> None:
         status = (result.status or "").lower()
         today = _british_date(date.today())
         if status in _ERROR_STATUSES:
-            title = f"Trading Run {status.title()} ({_mode(result.dry_run)})"
+            title = f"Trading Run {status.replace('_', ' ').title()} ({_mode(result.dry_run)})"
             detail = result.message or result.summary_line()
             html = None
             try:
@@ -309,6 +309,19 @@ def notify_error(settings: Settings, *, message: str, dry_run: bool | None = Non
         _send(settings, _compose(title, message), subject=_subject(title), html=html)
     except Exception as exc:  # noqa: BLE001 - fail-open
         logger.warning("robo notify_error failed (ignored): {e}", e=exc)
+
+
+def notify_note(settings: Settings, title: str, paragraphs: list[str]) -> None:
+    """Send a short branded note, such as a playbook change or a drawdown stop."""
+    try:
+        from investment_monitor.robo import email_html
+
+        html = email_html.render_note(
+            date_str=_british_date(date.today()), title=title, paragraphs=paragraphs
+        )
+        _send(settings, _compose(title, "\n\n".join(paragraphs)), subject=_subject(title), html=html)
+    except Exception as exc:  # noqa: BLE001 - fail-open
+        logger.warning("robo notify_note failed (ignored): {e}", e=exc)
 
 
 def send_test(settings: Settings) -> bool:

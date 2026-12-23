@@ -3,7 +3,7 @@
 Archie is a two-part system that runs in Docker on a home server.
 
 - The **data service** collects market-wide data, labels news, and detects cross-source confluence.
-- The **trading bot** reads that data and trades a cash-only Public.com account with deterministic rules. The bot is in rebuild. See `docs/` when it lands.
+- The **bot** is a money manager. Claude reads that data one time each trading day and gives a buy, sell, or hold call for each name. Code sets the size of each order and applies the limits. The bot trades a paper account, or a cash-only Public.com account.
 
 ## What the data service collects
 
@@ -30,6 +30,12 @@ After the daily collection, the service labels new headlines bullish, bearish, o
 ```bash
 docker compose build
 docker compose up -d data
+```
+
+6. Set `ANTHROPIC_API_KEY` in `.env`. Then start the bot:
+
+```bash
+docker compose up -d bot
 ```
 
 The `data/` directory must be on a local disk. SQLite in WAL mode is not safe on NFS, SMB, or CIFS.
@@ -92,15 +98,73 @@ Secrets and environment settings live in `.env`. See `.env.example` for each key
 
 Non-secret settings live in `config/robo.yaml` and `config/research.yaml`.
 
-## Bot commands
+## The money manager
 
-The bot CLI is `investment-robo`. Until the bot pipeline lands, it offers account checks, status, P&L, pause and resume, a notification test, a backtest, and prune:
+### The daily decision
+
+The bot runs at 10:30 ET on each trading day. If that run fails, it tries again at 11:30 and at 12:30.
+
+1. The bot calculates the account from its own orders (paper) or reads it from Public.com (live).
+2. It selects candidates from the S&P 500 and the Nasdaq-100 by a weighted factor score.
+3. It sends one briefing to Claude: the holdings, the candidates, the scores, the news, the filings, and its own earlier reasons.
+4. Claude gives a call for each holding and for each candidate that it wants to buy.
+5. Code drops each call that breaks a limit. Then the guardrail gate examines each order.
+6. The bot records each call, its reason, and its result.
+
+A sell closes the full position. A buy opens a new position. There are no partial sells and no additions to a position. This rule prevents the daily weight changes that caused too many trades in the earlier version.
+
+The bot can take a profit at any time after a gain of 10%. Below that gain, it must hold a position for 30 days, unless the loss is 10% or more.
+
+### Self-improvement
+
+A review runs on Wednesday at 18:00 ET and on Saturday at 10:00 ET. It compares the earlier calls with the results and with SPY. It can then change one of these parts:
+
+- the guidance text in the prompt of the manager
+- the rules
+- the settings of the decision engine: factor weights, candidate count, minimum score, position size, cash reserve, and the hold, take-profit, early-exit, and re-entry settings
+
+These rules apply to the changes:
+
+- There are at most two changes in a calendar week.
+- A change takes effect immediately. The bot sends an email with the reason and the undo command.
+- Each change is under test until a review gives it a verdict: kept or rolled back. The same target cannot change again during the test.
+- A review starts only when at least 5 buy or sell calls are 7 days old or older.
+
+The manager cannot change the limits in `config/robo.yaml`, the drawdown stop, the fixed part of the prompt, or the code.
+
+### Bot commands
 
 ```bash
-docker compose exec data investment-robo check-safety
-docker compose exec data investment-robo status
-docker compose exec data investment-robo notify-test
+docker compose exec bot investment-robo status              # recent runs
+docker compose exec bot investment-robo playbook            # prompt, settings, and rules in force
+docker compose exec bot investment-robo changes             # change log with dates and verdicts
+docker compose exec bot investment-robo playbook-undo 7     # undo change 7 and keep the others
+docker compose exec bot investment-robo playbook-rollback 3 # put all of version 3 back in force
+docker compose exec bot investment-robo close-paper XYZ 41.50 # close a delisted paper holding
+docker compose exec bot investment-robo spend               # Claude spend this month
+docker compose exec bot investment-robo pause               # stop all trades; resume starts them
+docker compose exec bot investment-robo resume-buying       # lift the drawdown stop
+docker compose exec bot investment-robo check-safety        # examine the Public.com account
 ```
+
+### Go live
+
+CAUTION: Public.com has no sandbox. After these steps, the orders use real money.
+
+1. Set `PUBLIC_API_TOKEN` in `.env`.
+2. Run `docker compose run --rm bot investment-robo check-safety`. Make sure that it reports a cash-only account.
+3. Set `dry_run: false` in `config/robo.yaml`.
+4. Set `ROBO_FORCE_DRY_RUN=false` in `.env`.
+5. Run `docker compose up -d bot`.
+
+A withdrawal of 25% or more of the account value sets off the drawdown stop. Run `resume-buying` after a large deposit or withdrawal.
+
+The live bot sells only the positions that it bought. The paper positions do not move to the live account.
+
+### Limits of the paper account
+
+- The paper account fills each order at the Yahoo quote, with 0.05% slippage.
+- It does not add dividends. The SPY comparison also uses price only.
 
 ## Safety guarantees
 
@@ -113,7 +177,9 @@ These hold in code, not in configuration:
 5. A buy can never exceed settled cash. Sale proceeds are not reused in the same run.
 6. Every order passes the guardrail gate, then the broker preflight, before placement.
 7. Dry-run is the default, and `ROBO_FORCE_DRY_RUN` is an independent kill switch.
-8. Every proposal, gate decision, preflight, and placement is appended to `logs/robo_audit.jsonl`.
+8. A fall of 25% from the peak stops all buys until the operator runs `resume-buying`. The bot keeps the holdings.
+9. Claude calls stop when the monthly spend at list price reaches `monthly_api_budget_usd`. The news labels are not in this total.
+10. Every proposal, gate decision, preflight, and placement is appended to `logs/robo_audit.jsonl`.
 
 ## Development
 

@@ -99,8 +99,10 @@ def daily_at(
     return _due
 
 
-def weekly_at(weekday: int, hour: int, minute: int = 0) -> Due:
-    return daily_at(hour, minute, weekdays=frozenset({weekday}))
+def weekly_at(
+    weekday: int, hour: int, minute: int = 0, *, max_lateness_s: int | None = None
+) -> Due:
+    return daily_at(hour, minute, weekdays=frozenset({weekday}), max_lateness_s=max_lateness_s)
 
 
 def run_job(job: Job, *, now: datetime, run_fn=subprocess.run) -> JobOutcome:

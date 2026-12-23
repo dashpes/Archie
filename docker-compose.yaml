@@ -29,6 +29,17 @@ services:
       timeout: 10s
       retries: 3
 
+  bot:
+    <<: *app
+    command: ["investment-robo", "serve"]
+    depends_on:
+      - data
+    healthcheck:
+      test: ["CMD", "investment-data", "health", "bot", "2100"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+
   ollama:
     image: ollama/ollama:latest
     profiles: ["ollama"]

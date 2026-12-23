@@ -5,10 +5,20 @@ Read-only and fail-open: a poll error on one order must never abort a run.
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 from loguru import logger
 
 from investment_monitor.robo.broker import PublicBroker, fill_from_order_raw
 from investment_monitor.storage import get_unfilled_placed_orders
+
+# Time for a new order to become visible before "not found" is believed.
+_LOST_AFTER = timedelta(minutes=15)
+
+
+def _older_than(order_row, age: timedelta) -> bool:
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    return order_row.created_at is not None and now - order_row.created_at > age
 
 
 def apply_fill(order_row, info: dict) -> bool:
@@ -67,4 +77,9 @@ def reconcile_order_fills(session, broker: PublicBroker) -> None:
                     st=order_row.fill_status, q=order_row.fill_quantity, p=order_row.fill_price,
                 )
         except Exception as exc:  # noqa: BLE001 - one bad poll never breaks the run
+            if getattr(exc, "status_code", None) == 404 and _older_than(order_row, _LOST_AFTER):
+                # Sent but never received: the broker does not know this order id.
+                order_row.fill_quantity, order_row.fill_status = 0.0, "NOT_FOUND"
+                logger.warning("order {oid} never reached the broker", oid=order_row.broker_order_id)
+                continue
             logger.warning("fill poll failed for {oid}: {e}", oid=order_row.broker_order_id, e=exc)

@@ -9,6 +9,9 @@ Usage:
     investment-robo notify-test
     investment-robo backtest [--days N]
     investment-robo prune
+    investment-robo decide / review / serve
+    investment-robo resume-buying
+    investment-robo playbook / changes / playbook-rollback VERSION / spend
 
 `check-safety` connects to Public, confirms the account is cash-only, and exits
 non-zero if margin is present. `status` shows recent runs.
@@ -392,6 +395,216 @@ def prune() -> None:
     for table, n in sorted(deleted.items()):
         typer.echo(f"  {table:<22} {n:>8,} rows pruned")
     typer.echo(f"Prune complete ({sum(deleted.values()):,} rows removed).")
+
+
+def _claude():
+    from anthropic import Anthropic
+
+    settings = get_settings()
+    if not settings.anthropic_api_key:
+        typer.secho("ANTHROPIC_API_KEY is not set in .env.", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1)
+    # The timeout is between stream events, which arrive about once a second.
+    return Anthropic(api_key=settings.anthropic_api_key, timeout=300, max_retries=1)
+
+
+@app.command("decide")
+def decide(
+    config: Path = typer.Option(None, "--config", "-c", help="Config directory"),
+) -> None:
+    """Run the daily decision once: brief Claude, check the calls, place what is allowed.
+
+    A failed run still exits 0. It is recorded and emailed, and the next slot tries again.
+    """
+    from investment_monitor.manager.decide import run_decision
+    from investment_monitor.robo.notify import notify_run
+
+    settings, cfg = get_settings(), _load_config(config)
+    broker = PublicBroker(
+        api_token=settings.public_api_token, account_id=cfg.account_id,
+        base_url=settings.public_api_base_url, dry_run=False,
+    )
+    result = run_decision(settings, cfg, client=_claude(), live_broker=broker)
+    notify_run(result, settings)
+    typer.echo(result.summary_line())
+    if result.message:
+        typer.echo(result.message)
+
+
+@app.command("review")
+def review(
+    config: Path = typer.Option(None, "--config", "-c", help="Config directory"),
+) -> None:
+    """Run the review once: judge past calls and maybe change the prompt, rules or settings."""
+    from investment_monitor.manager.review import run_review
+    from investment_monitor.robo.notify import notify_error
+
+    settings, cfg = get_settings(), _load_config(config)
+    try:
+        typer.echo(run_review(settings, cfg, client=_claude()))
+    except Exception as exc:  # noqa: BLE001
+        # Exit 0: the scheduler would try again each minute. The next review is soon enough.
+        notify_error(settings, message=f"The strategy review did not finish: {exc}")
+        typer.secho(str(exc), fg=typer.colors.RED, err=True)
+
+
+def bot_jobs() -> list:
+    """The bot schedule (US Eastern). The later decision slots only act if the first failed."""
+    from investment_monitor.scheduler import WEEKDAYS, Job, daily_at, weekly_at
+
+    py = [sys.executable, "-m", "investment_monitor.robo.cli"]
+    slots = [
+        Job(f"decide-{h}{m}", py + ["decide"],
+            daily_at(h, m, weekdays=WEEKDAYS, max_lateness_s=3600), timeout_s=1800)
+        for h, m in ((10, 30), (11, 30), (12, 30))
+    ]
+    reviews = [
+        Job("review-wed", py + ["review"], weekly_at(2, 18, 0, max_lateness_s=3600), timeout_s=1800),
+        Job("review-sat", py + ["review"], weekly_at(5, 10, 0, max_lateness_s=3600), timeout_s=1800),
+    ]
+    return [*slots, *reviews]
+
+
+@app.command("serve")
+def serve() -> None:
+    """Run the bot service: the scheduler loop with the decision and review jobs."""
+    from investment_monitor.scheduler import serve as _serve
+
+    _serve(bot_jobs(), role="bot")
+
+
+@app.command("resume-buying")
+def resume_buying() -> None:
+    """Lift the drawdown stop: measure the drawdown from now on."""
+    from investment_monitor.robo import control
+
+    control.reset_peak(get_settings().db_path)
+    typer.secho("Drawdown is measured from now on. Buys are possible again.", fg=typer.colors.GREEN)
+
+
+@app.command("playbook")
+def show_playbook() -> None:
+    """Show the prompt guidance, engine settings and rules that are in force."""
+    from investment_monitor.manager import playbook
+
+    init_db(get_settings().db_path)
+    with get_session() as session:
+        book = playbook.current(session, _utc_now())
+        typer.echo(f"Version {book.version}, in force since {book.created_at:%Y-%m-%d %H:%M} UTC")
+        typer.echo(f"\nPrompt guidance:\n{book.prompt}\n\nEngine settings:")
+        for name, value in book.settings.items():
+            typer.echo(f"  {name} = {value:g}")
+        typer.echo("\nRules:")
+        for rule_id, text in book.rules.items():
+            typer.echo(f"  [{rule_id}] {text}")
+
+
+@app.command("changes")
+def changes(limit: int = typer.Option(20, "--limit", help="Number of changes to show")) -> None:
+    """Show the log of changes to the prompt, rules and settings, newest first."""
+    from investment_monitor.manager import playbook
+
+    init_db(get_settings().db_path)
+    with get_session() as session:
+        for c in playbook.history(session, limit):
+            typer.echo(
+                f"#{c.id} {c.kind} by {c.author}: version {c.from_version or '-'} -> {c.to_version}\n"
+                f"  proposed {c.proposed_at:%Y-%m-%d %H:%M} UTC, "
+                f"in force {c.effective_at:%Y-%m-%d %H:%M} UTC\n"
+                f"  {c.target}: {c.old_value or '-'} -> {c.new_value or '-'}\n"
+                f"  reason: {c.reason}"
+            )
+            if c.evidence:
+                typer.echo(f"  evidence: {c.evidence}")
+            if c.kind == "change":
+                when = f" on {c.verdict_at:%Y-%m-%d}: {c.verdict_reason}" if c.verdict_at else ""
+                typer.echo(f"  verdict: {c.verdict or 'under test'}{when}")
+
+
+@app.command("playbook-rollback")
+def playbook_rollback(
+    version: int = typer.Argument(..., help="Version to put back in force"),
+    reason: str = typer.Option("Operator rollback.", "--reason", "-r"),
+) -> None:
+    """Put an earlier playbook version back in force."""
+    from investment_monitor.manager import playbook
+
+    init_db(get_settings().db_path)
+    with get_session() as session:
+        try:
+            row = playbook.rollback(
+                session, version, reason=reason, now=_utc_now()
+            )
+        except playbook.ChangeRejected as exc:
+            typer.secho(str(exc), fg=typer.colors.RED, err=True)
+            raise typer.Exit(code=1) from exc
+        typer.echo(f"Version {row.to_version} is in force with the content of version {version}.")
+
+
+@app.command("playbook-undo")
+def playbook_undo(
+    change_id: int = typer.Argument(..., help="Number of the change, from `changes`"),
+    reason: str = typer.Option("Undone by the operator.", "--reason", "-r"),
+) -> None:
+    """Undo one change that is under test and leave the other changes in force."""
+    from investment_monitor.manager import playbook
+    from investment_monitor.storage import PlaybookChange
+
+    init_db(get_settings().db_path)
+    with get_session() as session:
+        change = session.get(PlaybookChange, change_id)
+        try:
+            if change is None:
+                raise playbook.ChangeRejected(f"no change {change_id}")
+            row = playbook.undo_change(
+                session, change, author="operator", reason=reason, now=_utc_now()
+            )
+        except playbook.ChangeRejected as exc:
+            typer.secho(str(exc), fg=typer.colors.RED, err=True)
+            raise typer.Exit(code=1) from exc
+        typer.echo(f"Change {change_id} is undone. Version {row.to_version} is in force.")
+
+
+@app.command("close-paper")
+def close_paper(
+    ticker: str = typer.Argument(..., help="Held ticker that no longer has a quote"),
+    price: float = typer.Argument(..., min=0.0, help="Cash received per share"),
+) -> None:
+    """Close a paper holding by hand, for example after a buyout or a delisting."""
+    from investment_monitor.manager.ledger import executed_orders, replay
+    from investment_monitor.storage import RoboOrder
+
+    ticker = ticker.upper()
+    init_db(get_settings().db_path)
+    with get_session() as session:
+        holding = replay(executed_orders(session, paper=True)).holdings.get(ticker)
+        if holding is None:
+            typer.secho(f"The paper account does not hold {ticker}.", fg=typer.colors.RED, err=True)
+            raise typer.Exit(code=1)
+        quantity = float(holding.quantity)
+        session.add(RoboOrder(
+            run_id="operator", symbol=ticker, side="sell", order_type="market", quantity=quantity,
+            source="operator", reason="Closed by the operator.", gate_accepted=True, simulated=True,
+            status="FILLED", fill_price=price, fill_quantity=quantity, fill_status="FILLED",
+            created_at=_utc_now(),
+        ))
+    typer.echo(f"Closed {quantity:g} {ticker} at ${price:,.2f}.")
+
+
+@app.command("spend")
+def spend() -> None:
+    """Show what the manager's Claude calls cost this month, at list price."""
+    from investment_monitor.manager.llm import month_spend
+
+    init_db(get_settings().db_path)
+    cap = _load_config(None).manager.monthly_api_budget_usd
+    typer.echo(f"${month_spend(_utc_now()):.2f} of ${cap:.2f} this month")
+
+
+def _utc_now():
+    from datetime import datetime, timezone
+
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 def main() -> None:

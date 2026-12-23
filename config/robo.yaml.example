@@ -7,7 +7,8 @@
 # a full week of simulated runs. There is NO Public.com paper-trading sandbox:
 # when dry_run is false, orders are real money.
 
-# Symbols the guardrail gate will allow trading.
+# Leave empty to let the manager pick from the S&P 500 and the Nasdaq-100.
+# A list here narrows that choice; it cannot add a name.
 allowlist: []
 
 # Symbols the gate must never BUY (sells/exits are always allowed). Operator-curated;
@@ -17,12 +18,23 @@ blocklist: []
 
 # Rate / size caps enforced deterministically by the guardrail gate.
 caps:
-  max_order_pct: 0.25       # max single BUY notional as a fraction of portfolio value
+  max_order_pct: 0.10       # max single BUY notional as a fraction of portfolio value
   max_orders_per_run: 5     # max orders placed in one run
-  max_orders_per_day: 10    # max orders placed across all runs in a calendar day
+  max_orders_per_day: 5     # max orders placed across all runs in a calendar day
   fee_buffer: 0.01          # reserve 1% of order cost for fees/slippage in affordability checks
-  max_positions: 0          # 0 = unlimited distinct holdings
-  max_per_name_weight: 1.0  # 1.0 = no cap; e.g. 0.15 = 15% of portfolio per name
+  max_positions: 15         # most distinct holdings (0 = unlimited)
+  max_per_name_weight: 0.15 # a buy cannot take one name above 15% of the portfolio
+
+# The money manager. It can change its own prompt, rules and engine settings
+# (`investment-robo playbook`), but nothing in this file.
+manager:
+  model: claude-opus-5-6
+  decision_effort: medium
+  review_effort: high
+  monthly_api_budget_usd: 20    # list-price spend that stops Claude calls until next month
+  paper_cash: 10000             # starting cash of the paper account
+  max_new_buys_per_week: 3
+  max_drawdown_pct: 0.25        # fall from the peak that stops new buys; holdings are kept
 
 # Simulate everything and place NO real orders when true. The ROBO_FORCE_DRY_RUN
 # env kill-switch must ALSO be false for any live order to be placed.

@@ -118,7 +118,15 @@ class AccountState(BaseModel):
     # Symbols with an in-flight (open/pending) order at the broker. The gate rejects
     # new orders for these to avoid duplicating queued trades across runs.
     open_order_symbols: list[str] = Field(default_factory=list)
+    # The broker's own account total, when it gives one.
+    reported_value: Decimal | None = None
     raw: dict[str, Any] = Field(default_factory=dict, repr=False)
+
+    @property
+    def equity(self) -> Decimal:
+        """What the account is worth. ``total_value`` leaves out unsettled cash, so after a
+        live sale it is too low to measure a drawdown with."""
+        return max(self.reported_value or Decimal("0"), self.total_value)
 
     @property
     def positions_value(self) -> Decimal:

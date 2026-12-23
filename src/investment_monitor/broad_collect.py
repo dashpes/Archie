@@ -29,6 +29,9 @@ _PRICE_MAX_TICKERS = 500
 _PRICE_INCREMENTAL_DAYS = 5
 _PRICE_BACKFILL_DAYS = 730
 
+# The money manager is judged against this, so its daily close has to be stored.
+BENCHMARK = "SPY"
+
 # Order matters: insider first (it defines the relevant universe), then prices for
 # that universe, then market-wide news and congress.
 SOURCES = ("insider", "events", "prices", "news", "congress")
@@ -52,7 +55,7 @@ async def collect_source(
             return await collector.collect_all(
                 window_days=_PRICE_WINDOW_DAYS,
                 max_tickers=_PRICE_MAX_TICKERS,
-                extra_tickers=get_universe_tickers(session),
+                extra_tickers=[*get_universe_tickers(session), BENCHMARK],
                 backfill_days=_PRICE_BACKFILL_DAYS,
             )
         if name == "news":
