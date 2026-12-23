@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from investment_monitor.manager.ledger import Holding, Ledger, et_date
 from investment_monitor.manager.market import Splits, close_today_units
+from investment_monitor.manager.policy import PARKING, parked_value
 from investment_monitor.robo.models import AccountState
 from investment_monitor.storage import (
     ConfluenceFinding,
@@ -117,6 +118,8 @@ def build(
         "account": {
             "total_value": _round(account.total_value, 2),
             "cash": _round(account.settled_cash, 2),
+            "parked_cash": _round(parked_value(account), 2),
+            "parked_cash_pct": _round(parked_value(account) / account.total_value * 100),
         },
         "market_indicators": indicators,
         "holdings": [
@@ -127,7 +130,7 @@ def build(
                 **_position(session, p.symbol, p.price, p.unrealized_return,
                             ledger.holdings.get(p.symbol), today, splits),
             }
-            for p in account.positions
+            for p in account.positions if p.symbol != PARKING
         ],
         "candidates": [describe(session, t, today, splits) for t in candidates],
         "recent_market_views": _recent_views(session),

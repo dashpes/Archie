@@ -16,8 +16,15 @@ from sqlalchemy.orm import Session
 from investment_monitor.broad_collect import BENCHMARK
 from investment_monitor.config import Settings
 from investment_monitor.manager import context, llm, market, playbook
-from investment_monitor.manager.ledger import ET, PaperBroker, et_date, executed_orders, replay
-from investment_monitor.manager.policy import Call, build_plan, drawdown_stop
+from investment_monitor.manager.ledger import (
+    ET,
+    PaperBroker,
+    dividends_received,
+    et_date,
+    executed_orders,
+    replay,
+)
+from investment_monitor.manager.policy import PARKING, Call, build_plan, drawdown_stop, parking_order
 from investment_monitor.robo.audit import AuditLogger
 from investment_monitor.robo.blocklist import add_learned, is_unbuyable_message, load_learned
 from investment_monitor.robo.broker import BrokerError, PublicBroker
@@ -48,6 +55,13 @@ Calls:
 - sell: close the whole position. Use it when the reason to own the name is gone, or to \
 take a profit when you judge that it is a good time.
 - buy: open a new position in one of the candidates. Code sets the size.
+
+Idle cash: `parked_cash_pct` is the percentage of the account to keep in SGOV, a fund of \
+Treasury bills that pays about the 3-month Treasury yield as a monthly dividend. Parked \
+cash is still cash, not a position, so give no call for SGOV. To leave it as it is, repeat \
+the value in the briefing. Money taken out of SGOV can buy a stock on the next trading day \
+at the earliest, so leave enough in `cash` for the buys you expect in the next few days. \
+Changes below 2% of the account are ignored.
 
 {guidance}
 
@@ -88,6 +102,7 @@ class DecisionOut(BaseModel):
 
     market_view: str
     calls: list[CallOut]
+    parked_cash_pct: float
 
 
 class RunRefused(RuntimeError):
@@ -172,24 +187,29 @@ def _run(settings, config, client, now_et, now_utc, live_broker, quotes, splits,
         rules, engine = dict(book.rules), dict(book.settings)
         account = broker.get_account_state() if broker is not None else None
         held = {p.symbol for p in account.positions} if account else set(ledger.holdings)
+        held.discard(PARKING)
+        traded = {o.symbol for o in executed_orders(session, paper=True)} if paper else set()
         candidates = context.pick_candidates(
             session, engine, exclude=held | blocked, today=today
         )
         if config.allowlist:
             candidates = [t for t in candidates if t in config.allowlist]
 
-    split_table = splits([*held, *candidates])
-    if paper and ledger.holdings:
-        unread = sorted(set(ledger.holdings) - set(split_table))
+    split_table = splits([*held, *candidates, *traded])
+    if traded:
+        dividends = market.yahoo_dividends(sorted(traded))
+        unread = sorted(set(ledger.holdings) - (set(split_table) & set(dividends)))
         if unread:
             raise RunRefused(
                 f"Yahoo has no data for {', '.join(unread)}. If it is delisted, close it with: "
                 "investment-robo close-paper TICKER PRICE"
             )
         with get_session() as session:
-            ledger = replay(executed_orders(session, paper=True), split_table)
+            orders = executed_orders(session, paper=True)
+            ledger = replay(orders, split_table)
+            ledger.cash_flow += dividends_received(orders, split_table, dividends)
 
-    wanted = [*held, *candidates, BENCHMARK]
+    wanted = [*held, *candidates, BENCHMARK, PARKING]
     prices = broker.get_quotes(wanted) if broker is not None else quotes(wanted, today)
     if broker is None:
         broker = PaperBroker(ledger, limits.paper_cash, prices)
@@ -220,7 +240,7 @@ def _run(settings, config, client, now_et, now_utc, live_broker, quotes, splits,
         week_start = (now_et - timedelta(days=now_et.weekday())).date()
         buys_this_week = sum(
             1 for o in executed_orders(session, paper=paper)
-            if o.side == "buy" and et_date(o.created_at) >= week_start
+            if o.side == "buy" and o.symbol != PARKING and et_date(o.created_at) >= week_start
         )
         orders_today = sum(
             1 for o in executed_orders(session, paper=paper) if et_date(o.created_at) == today
@@ -259,11 +279,18 @@ def _run(settings, config, client, now_et, now_utc, live_broker, quotes, splits,
         calls, account, ledger, set(candidates), limits, engine,
         now=now_utc, buys_this_week=buys_this_week, buys_stopped=stopped,
     )
-    gate_config = config.model_copy(update={"allowlist": sorted(held | set(candidates))})
+    caps = config.caps
+    if caps.max_positions and account.get_position(PARKING):
+        caps = caps.model_copy(update={"max_positions": caps.max_positions + 1})
+    gate_config = config.model_copy(
+        update={"allowlist": sorted(held | set(candidates)), "caps": caps}
+    )
     decisions = validate_orders(
         [order for _call, order in plan.orders], account, gate_config, prices,
         orders_today=orders_today, blocklist=blocked,
     )
+    _park(answer.parked_cash_pct, plan, decisions, account, ledger, config, prices,
+          orders_today, blocked)
     try:
         for (call, order), decision in zip(plan.orders, decisions, strict=True):
             audit.proposal(order)
@@ -274,7 +301,9 @@ def _run(settings, config, client, now_et, now_utc, live_broker, quotes, splits,
                 call.outcome = decision.code
     finally:
         # Also after a broker error: the log must show the calls behind the orders placed.
-        result.num_proposed = sum(c.action != "hold" for c in calls)
+        result.num_proposed = sum(c.action != "hold" for c in calls) + sum(
+            order.symbol == PARKING for _call, order in plan.orders
+        )
         result.num_accepted = sum(d.accepted for d in decisions)
         result.num_rejected = result.num_proposed - result.num_accepted
         result.message = answer.market_view
@@ -291,6 +320,28 @@ def _run(settings, config, client, now_et, now_utc, live_broker, quotes, splits,
                 )
                 for c in calls
             ])
+
+
+def _park(target_pct, plan, decisions, account, ledger, config, prices, orders_today, blocked):
+    """Add the order for idle cash, after the stock orders. It passes the same gate, but
+    without the size limits, which exist to spread the risk of single companies."""
+    fees = 1 + Decimal(str(config.caps.fee_buffer))
+    accepted = [d.order for d in decisions if d.accepted]
+    cash = account.settled_cash - sum(
+        (o.notional * fees for o in accepted if o.side is OrderSide.BUY), Decimal("0")
+    )
+    order = parking_order(target_pct, account, ledger, prices.get(PARKING), cash / fees)
+    if order is None:
+        return
+    caps = config.caps.model_copy(
+        update={"max_order_pct": 1.0, "max_per_name_weight": 1.0, "max_positions": 0}
+    )
+    decisions += validate_orders(
+        [order], account.model_copy(update={"settled_cash": cash}),
+        config.model_copy(update={"allowlist": [PARKING], "caps": caps}), prices,
+        orders_today=orders_today + len(accepted), blocklist=blocked,
+    )
+    plan.orders.append((Call(PARKING, order.side.value, order.reason), order))
 
 
 def _place(settings, broker, order, call: Call, audit, result: RebalanceResult, now) -> None:
@@ -365,6 +416,8 @@ def _limits_text(limits, engine: dict[str, float], stopped: bool) -> str:
         f"{engine['early_exit_loss_pct']:.0%} or more.",
         f"- At most {limits.max_new_buys_per_week} new buys per week.",
         f"- No new buy of a name sold in the last {engine['reentry_cooldown_days']:g} days.",
+        f"- A buy is {engine['position_pct']:.0%} of the account. After it, cash and parked cash "
+        f"together must be {engine['cash_reserve_pct']:.0%} of the account or more.",
         "- You can only sell what you bought, and only buy from the candidates.",
     ]
     if stopped:

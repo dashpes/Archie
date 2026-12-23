@@ -54,7 +54,9 @@ take-profit, early-exit and re-entry settings control when it can trade.
 You see its buy and sell calls with the return of the stock and of SPY since each call, the \
 account value over time, the current prompt, rules and settings, and the change log. \
 `factor_results` covers the whole index, not only the calls: for each factor, the return of \
-the best-scored fifth minus the worst-scored fifth since the scores were made.
+the best-scored fifth minus the worst-scored fifth since the scores were made. \
+`ready_cash_pct` leaves out idle cash that is parked in SGOV, a Treasury bill fund. The \
+account value includes dividends; SPY is price only, so it lacks about 1% a year.
 
 Find the part that caused a problem before you change it. Bad candidates point to the \
 settings. Good candidates with bad calls point to the prompt or the rules. Good calls that \
@@ -278,7 +280,7 @@ def _equity(session: Session, paper: bool) -> list[dict]:
             "date": str(et_date(r.started_at)),
             "account": round(r.total_value / first.total_value * 100, 1),
             "spy": round(r.spy_price / first.spy_price * 100, 1),
-            "cash_pct": round(r.settled_cash / r.total_value * 100, 1),
+            "ready_cash_pct": round(r.settled_cash / r.total_value * 100, 1),
         }
         for r in weekly.values()
     ]

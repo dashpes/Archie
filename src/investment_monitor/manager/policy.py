@@ -15,6 +15,10 @@ from investment_monitor.robo.config import ManagerConfig
 from investment_monitor.robo.models import AccountState, OrderSide, ProposedOrder
 
 HELD = "held"
+# Treasury bill fund that holds idle cash. It counts as cash, not as a holding.
+PARKING = "SGOV"
+# A smaller change of the parked amount, as a fraction of the account, is not worth an order.
+_PARKING_MIN_CHANGE = Decimal("0.02")
 
 
 @dataclass
@@ -63,7 +67,7 @@ def build_plan(
     """Turn the manager's calls into orders. Sells come first; both sides keep call order."""
     plan = Plan(calls=calls)
     tickers = [c.ticker for c in calls]
-    held = {p.symbol for p in account.positions}
+    held = {p.symbol for p in account.positions} - {PARKING}
 
     for call in calls:
         if tickers.count(call.ticker) > 1:
@@ -83,7 +87,8 @@ def build_plan(
 
     total = account.total_value
     size = (total * _dec(engine["position_pct"])).quantize(Decimal("0.01"), ROUND_DOWN)
-    spendable = account.settled_cash - total * _dec(engine["cash_reserve_pct"])
+    ready = account.settled_cash
+    spendable = ready + parked_value(account) - total * _dec(engine["cash_reserve_pct"])
     for call in calls:
         if call.action != "buy" or call.outcome != HELD:
             continue
@@ -100,15 +105,58 @@ def build_plan(
             call.outcome = "weekly_buy_limit"
         elif size <= 0 or size > spendable:
             call.outcome = "cash_reserve"
+        elif size > ready:
+            call.outcome = "cash_not_ready"  # too much of it is parked
         else:
             call.outcome = ""
             buys_this_week += 1
             spendable -= size
+            ready -= size
             plan.orders.append((call, ProposedOrder(
                 symbol=call.ticker, side=OrderSide.BUY, notional=size,
                 reason=call.reason[:500], source="llm",
             )))
     return plan
+
+
+def parked_value(account: AccountState) -> Decimal:
+    position = account.get_position(PARKING)
+    return position.market_value if position else Decimal("0")
+
+
+def parking_order(
+    target_pct: float, account: AccountState, ledger: Ledger, price: Decimal | None,
+    cash: Decimal,
+) -> ProposedOrder | None:
+    """The order that brings parked cash to ``target_pct`` of the account, if one is needed.
+
+    ``cash`` is what the stock buys of this run leave. Only shares the bot bought are sold.
+    """
+    if not price or PARKING in ledger.pending_buys:
+        return None
+    position, holding = account.get_position(PARKING), ledger.holdings.get(PARKING)
+    shares = min(position.quantity, holding.quantity) if position and holding else Decimal("0")
+    total = account.total_value
+    target = total * min(max(_dec(target_pct), Decimal("0")), Decimal("100")) / 100
+    change = target - shares * price
+    smallest = total * _PARKING_MIN_CHANGE
+    reason = f"Keep {target / total:.0%} of the account in {PARKING}, where idle cash earns interest."
+    if change > 0:
+        amount = min(change, cash).quantize(Decimal("0.01"), ROUND_DOWN)
+        if amount < smallest:
+            return None
+        return ProposedOrder(symbol=PARKING, side=OrderSide.BUY, notional=amount,
+                             reason=reason, source="llm")
+    if target == 0:
+        quantity = shares
+    elif -change >= smallest:
+        quantity = (-change / price).quantize(Decimal("0.00001"), ROUND_DOWN)
+    else:
+        return None
+    if quantity <= 0:
+        return None
+    return ProposedOrder(symbol=PARKING, side=OrderSide.SELL, quantity=quantity,
+                         reason=reason, source="llm")
 
 
 def _bought_lately(ledger: Ledger, ticker: str, now: datetime) -> bool:

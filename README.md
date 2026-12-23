@@ -118,11 +118,22 @@ The bot runs at 10:30 ET on each trading day. If that run fails, it tries again 
 3. It sends one briefing to Claude: the holdings, the candidates, the scores, the fundamentals, the market indicators, the news, the filings, and its own earlier reasons.
 4. Claude gives a call for each holding and for each candidate that it wants to buy.
 5. Code drops each call that breaks a limit. Then the guardrail gate examines each order.
-6. The bot records each call, its reason, and its result.
+6. The bot puts idle cash in SGOV, or takes it out, to reach the percentage that Claude gave.
+7. The bot records each call, its reason, and its result.
 
 A sell closes the full position. A buy opens a new position. There are no partial sells and no additions to a position. This rule prevents the daily weight changes that caused too many trades in the earlier version.
 
 The bot can take a profit at any time after a gain of 10%. Below that gain, it must hold a position for 30 days, unless the loss is 10% or more.
+
+### Idle cash
+
+SGOV is a fund of US Treasury bills with a maturity of three months or less. It pays a monthly dividend. The bot uses it as follows:
+
+- SGOV counts as cash. It uses no weekly buy, and the 30-day hold does not apply.
+- The size limits for one stock do not apply. The settled-cash limit and the daily order limit apply.
+- Cash from a sale of SGOV settles on the next trading day. Then it can buy a stock.
+- The bot ignores a change of less than 2% of the account.
+- To stop new buys of SGOV, add it to `blocklist` in `config/robo.yaml`.
 
 ### Self-improvement
 
@@ -173,7 +184,8 @@ The live bot sells only the positions that it bought. The paper positions do not
 ### Limits of the paper account
 
 - The paper account fills each order at the Yahoo quote, with 0.05% slippage.
-- It does not add dividends. The SPY comparison also uses price only.
+- It adds each dividend on the ex-date. A real account gets the cash some days later.
+- The SPY comparison uses price only, so SPY shows about 1% less for each year.
 
 ## Safety guarantees
 

@@ -14,7 +14,7 @@ from decimal import Decimal
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from investment_monitor.manager.market import ET, Splits, split_factor
+from investment_monitor.manager.market import ET, Dividends, Splits, split_factor
 from investment_monitor.robo.broker import PlacedOrder, PreflightResult
 from investment_monitor.robo.models import AccountState, OrderSide, Position, ProposedOrder
 from investment_monitor.storage import RoboOrder
@@ -94,6 +94,20 @@ def replay(orders: list[RoboOrder], splits: Splits | None = None) -> Ledger:
             opened_at=opened, reason=o.rationale or "",
         )
     return ledger
+
+
+def dividends_received(orders: list[RoboOrder], splits: Splits, dividends: Dividends) -> Decimal:
+    """Cash from dividends, for the shares held at the close before each ex-date."""
+    total = Decimal("0")
+    for o in orders:
+        bought = et_date(o.created_at)
+        shares = _dec(o.fill_quantity or 0) * split_factor(splits, o.symbol, bought)
+        sign = -1 if o.side == OrderSide.SELL.value else 1
+        total += sum(
+            (sign * shares * amount for day, amount in dividends.get(o.symbol, []) if day > bought),
+            Decimal("0"),
+        )
+    return total
 
 
 class PaperBroker:

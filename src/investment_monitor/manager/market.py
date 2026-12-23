@@ -17,6 +17,7 @@ from investment_monitor.storage import Price, get_session
 ET = ZoneInfo("America/New_York")
 
 Splits = dict[str, list[tuple[date, Decimal]]]
+Dividends = dict[str, list[tuple[date, Decimal]]]
 
 # Yahoo symbol -> name in the briefing. The commodities are front-month futures.
 INDICATORS = {
@@ -106,10 +107,18 @@ def store_headlines(settings: Settings, tickers: list[str]) -> None:
 
 
 def yahoo_splits(tickers: list[str]) -> Splits:
-    """Splits of the last five years per ticker, as (date, ratio).
+    """Splits of the last five years per ticker, as (date, ratio)."""
+    return _events(tickers, "Stock Splits")
 
-    A ticker that Yahoo cannot supply is left out. An empty list means "read, no splits",
-    so a caller can tell a failed read from a stock that never split.
+
+def yahoo_dividends(tickers: list[str]) -> Dividends:
+    """Dividends of the last five years, as (ex-date, dollars for one share of today)."""
+    return _events(tickers, "Dividends")
+
+
+def _events(tickers: list[str], column: str) -> dict[str, list[tuple[date, Decimal]]]:
+    """A ticker that Yahoo cannot supply is left out. An empty list means "read, none",
+    so a caller can tell a failed read from a stock that never had the event.
     """
     if not tickers:
         return {}
@@ -117,14 +126,14 @@ def yahoo_splits(tickers: list[str]) -> Splits:
         tickers=sorted(set(tickers)), period="5y", interval="1d", group_by="ticker",
         actions=True, progress=False, threads=True, auto_adjust=False,
     )
-    out: Splits = {}
+    out: dict[str, list[tuple[date, Decimal]]] = {}
     if data is None or data.empty:
         return out
     for ticker in set(tickers):
         if ticker not in data.columns.get_level_values(0) or data[ticker]["Close"].dropna().empty:
             continue
-        ratios = data[ticker]["Stock Splits"].dropna()
-        out[ticker] = [(ts.date(), Decimal(str(r))) for ts, r in ratios[ratios > 0].items()]
+        values = data[ticker][column].dropna()
+        out[ticker] = [(ts.date(), Decimal(str(v))) for ts, v in values[values > 0].items()]
     return out
 
 

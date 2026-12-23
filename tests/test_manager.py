@@ -75,8 +75,18 @@ def no_splits(tickers):
     return {t: [] for t in tickers}
 
 
-def answer(*calls):
+@pytest.fixture(autouse=True)
+def dividends(monkeypatch):
+    """Dividends per ticker that Yahoo reports. A test can add to it."""
+    paid = {}
+    monkeypatch.setattr("investment_monitor.manager.market.yahoo_dividends",
+                        lambda tickers: {t: paid.get(t, []) for t in tickers})
+    return paid
+
+
+def answer(*calls, parked=0):
     return {
+        "parked_cash_pct": parked,
         "market_view": "Quiet.",
         "calls": [
             {"ticker": t, "action": a, "reason": "Because.", "invalidation": "Margins fall."}
@@ -221,6 +231,71 @@ def test_drawdown_stops_buys_until_the_owner_resumes(settings, config):
     control.write_text(json.dumps({"peak_reset_at": "2026-11-02T20:00:00"}))
     result = decide(settings, config, FakeClaude(answer(("AAA", "buy"))), MONDAY + timedelta(days=1))
     assert outcomes(result.run_id) == {"AAA": "executed"}
+
+
+# --- idle cash -------------------------------------------------------------------------
+
+WITH_SGOV = {**PRICES, "SGOV": Decimal("100")}
+
+
+def test_idle_cash_is_parked_after_the_stock_buys(settings, config):
+    result = decide(settings, config, FakeClaude(answer(("AAA", "buy"), parked=80)), prices=WITH_SGOV)
+    assert (result.num_proposed, result.num_accepted, result.num_placed) == (2, 2, 2)
+    assert outcomes(result.run_id) == {"AAA": "executed"}  # parking is not a stock call
+    with get_session() as session:
+        orders = [(o.symbol, o.notional) for o in executed_orders(session, paper=True)]
+    assert orders == [("AAA", 600.0), ("SGOV", 8000.0)]
+
+    claude = FakeClaude(answer(("BBB", "buy"), parked=80))
+    result = decide(settings, config, claude, MONDAY + timedelta(days=1), WITH_SGOV)
+    briefing = json.loads(claude.requests[0]["messages"][0]["content"])
+    assert [h["ticker"] for h in briefing["holdings"]] == ["AAA"]
+    assert briefing["account"]["parked_cash_pct"] == 80.0
+    # Parked cash fills the reserve, so the last ready cash can buy. No new SGOV order.
+    assert result.num_placed == 1 and outcomes(result.run_id)["BBB"] == "executed"
+
+
+def test_parking_never_spends_more_than_the_cash_left(settings, config):
+    decide(settings, config, FakeClaude(answer(("AAA", "buy"), parked=100)), prices=WITH_SGOV)
+    with get_session() as session:
+        spent = sum(o.notional for o in executed_orders(session, paper=True))
+    assert 9_850 < spent <= 10_000
+
+
+def test_parked_cash_must_be_released_a_day_before_a_buy(settings, config):
+    decide(settings, config, FakeClaude(answer(parked=98)), prices=WITH_SGOV)
+    result = decide(settings, config, FakeClaude(answer(("AAA", "buy"), parked=50)),
+                    MONDAY + timedelta(days=1), WITH_SGOV)
+    assert outcomes(result.run_id) == {"AAA": "cash_not_ready"} and result.num_placed == 1
+    result = decide(settings, config, FakeClaude(answer(("AAA", "buy"), parked=50)),
+                    MONDAY + timedelta(days=2), WITH_SGOV)
+    assert outcomes(result.run_id) == {"AAA": "executed"}
+
+
+def test_parking_uses_no_weekly_buy_and_can_close_at_once(settings, config):
+    decide(settings, config, FakeClaude(answer(parked=60)), prices=WITH_SGOV)
+    config.manager.max_new_buys_per_week = 1
+    result = decide(settings, config, FakeClaude(answer(("AAA", "buy"), parked=0)),
+                    MONDAY + timedelta(days=1), WITH_SGOV)
+    assert outcomes(result.run_id) == {"AAA": "executed"} and result.num_placed == 2
+    with get_session() as session:
+        assert set(replay(executed_orders(session, paper=True)).holdings) == {"AAA"}
+
+
+def test_the_owner_can_block_parking(settings, config):
+    config.blocklist = ["SGOV"]
+    result = decide(settings, config, FakeClaude(answer(parked=60)), prices=WITH_SGOV)
+    assert (result.num_placed, result.num_rejected) == (0, 1)
+
+
+def test_paper_dividends_are_paid_on_shares_held_before_the_ex_date(settings, config, dividends):
+    decide(settings, config, FakeClaude(answer(parked=50)), prices=WITH_SGOV)
+    dividends["SGOV"] = [(MONDAY.date(), Decimal("9")), (date(2026, 11, 3), Decimal("0.30"))]
+    result = decide(settings, config, FakeClaude(answer(parked=0)), MONDAY + timedelta(days=1), WITH_SGOV)
+    assert float(result.total_value) == pytest.approx(10_000 - 2.5 + 15, abs=0.02)
+    dividends["SGOV"].append((date(2026, 11, 4), Decimal("5")))  # sold the day before
+    result = decide(settings, config, FakeClaude(answer()), MONDAY + timedelta(days=2), WITH_SGOV)
+    assert float(result.total_value) == pytest.approx(10_000 - 5 + 15, abs=0.03)
 
 
 # --- live mode ---------------------------------------------------------------------------
