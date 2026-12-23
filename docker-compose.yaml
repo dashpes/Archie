@@ -32,8 +32,10 @@ services:
   bot:
     <<: *app
     command: ["investment-robo", "serve"]
+    # On an empty database, two services that create the tables together collide.
     depends_on:
-      - data
+      data:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "investment-data", "health", "bot", "2100"]
       interval: 60s
