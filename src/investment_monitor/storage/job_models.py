@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import TYPE_CHECKING
 
-from sqlalchemy import DateTime, Integer, String, Text, select
+from sqlalchemy import Date, DateTime, Integer, String, Text, select
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from .models import Base
@@ -25,6 +25,15 @@ class JobRun(Base):
     finished_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     return_code: Mapped[int] = mapped_column(Integer, nullable=False)
     stderr_tail: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class Form4Day(Base):
+    """A day whose Form 4 filings are all stored, so no later run downloads them again."""
+
+    __tablename__ = "form4_days"
+
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    filings: Mapped[int] = mapped_column(Integer, nullable=False)
 
 
 def _naive_utc(dt: datetime) -> datetime:

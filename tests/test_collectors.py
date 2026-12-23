@@ -1034,7 +1034,7 @@ class TestInsiderCollector:
     def test_collector_attributes(self, insider_collector):
         """Should have correct class attributes."""
         assert insider_collector.name == "insider"
-        assert insider_collector.rate_limit_calls == 10
+        assert insider_collector.rate_limit_calls == 5
         assert insider_collector.rate_limit_period == 1
 
     def test_parse_form4_extracts_owner_info(self, insider_collector):

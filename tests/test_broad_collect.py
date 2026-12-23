@@ -185,3 +185,33 @@ async def test_broad_insider_dedups_across_runs(tmp_path):
     init_db(db)
     with get_session() as s:
         assert s.scalar(select(func.count()).select_from(InsiderTransaction)) == 1
+
+
+def test_a_filing_listed_under_issuer_and_insider_is_read_once():
+    c = InsiderCollector.__new__(InsiderCollector)
+    insider_line = "4   HUANG JENSEN   1197649   2026-06-17   edgar/data/1197649/0001045810-26-000050.txt\n"
+    assert len(c._parse_index_for_form4(_DAILY_INDEX + insider_line)) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_finished_day_is_not_downloaded_again_but_a_failed_one_is(tmp_path):
+    db, asked = tmp_path / "i.db", []
+
+    async def run(filing):
+        collector = _insider(tmp_path, db)
+
+        async def fake_get(_client, url):
+            asked.append(url)
+            if "daily-index" in url:
+                return _DAILY_INDEX
+            if filing is None:
+                raise RuntimeError("503")
+            return filing
+
+        collector._get = fake_get
+        return (await collector.collect_all()).records_collected
+
+    assert await run(None) == 0        # the filing failed, so the day stays open
+    assert await run(_FORM4_NVDA) == 1
+    asked.clear()
+    assert await run(_FORM4_NVDA) == 0 and asked == []

@@ -8,7 +8,7 @@ from bs4 import BeautifulSoup
 from loguru import logger
 
 from .base import BaseCollector, CollectorResult
-from ..storage import InsiderTransaction, insider_transaction_exists, save_insider_transaction
+from ..storage import Form4Day, InsiderTransaction, insider_transaction_exists, save_insider_transaction
 
 # Issuer symbols that are NOT real tickers. Some Form 4 filings and congressional
 # disclosures carry these placeholders literally. This is the SINGLE source of
@@ -45,7 +45,7 @@ class InsiderCollector(BaseCollector):
     """
 
     name = "insider"
-    rate_limit_calls = 10  # SEC asks for max 10 requests/second
+    rate_limit_calls = 5  # half of what the SEC allows (10 requests per second)
     rate_limit_period = 1  # 1 second window
 
     SEC_SEARCH_URL = "https://www.sec.gov/cgi-bin/browse-edgar"
@@ -178,41 +178,34 @@ class InsiderCollector(BaseCollector):
         async with httpx.AsyncClient(
             headers={"User-Agent": self.USER_AGENT}, timeout=30.0
         ) as client:
-            filing_urls: list[str] = []
             for d in self._recent_business_dates(days_back):
+                if self.session.get(Form4Day, d) is not None:
+                    continue
                 try:
                     idx = await self._get(client, self._daily_index_url(d))
-                    filing_urls.extend(self._parse_index_for_form4(idx))
                 except Exception as e:  # noqa: BLE001 - a missing/holiday index is fine
                     logger.debug(f"{self.name}: daily index {d} unavailable: {e}")
-
-            if limit is not None:
-                filing_urls = filing_urls[:limit]
-            logger.info(f"{self.name}: {len(filing_urls)} Form 4 filings to parse (broad)")
-
-            for form_url in filing_urls:
+                    continue
+                filing_urls = self._parse_index_for_form4(idx)
+                todo = filing_urls if limit is None else filing_urls[:limit]
+                logger.info(f"{self.name}: {len(todo)} Form 4 filings to parse for {d}")
+                failed = 0
+                for form_url in todo:
+                    try:
+                        records += await self._store_filing(client, form_url, seen)
+                    except Exception as e:  # noqa: BLE001 - one bad filing must not abort the run
+                        failed += 1
+                        logger.debug(f"{self.name}: failed filing {form_url}: {e}")
+                # The index of a day is complete when the SEC posts it, late that evening.
+                if not failed and todo == filing_urls:
+                    self.session.add(Form4Day(day=d, filings=len(filing_urls)))
                 try:
-                    txt = await self._get(client, form_url)
-                    xml = self._extract_ownership_xml(txt)
-                    if not xml:
-                        continue
-                    for txn in self._parse_form4(xml, None, form_url):
-                        if txn.sec_url in seen:
-                            continue
-                        seen.add(txn.sec_url)
-                        if not insider_transaction_exists(self.session, txn.sec_url):
-                            self.session.add(txn)  # commit once below, not per row
-                            records += 1
-                except Exception as e:  # noqa: BLE001 - one bad filing must not abort the run
-                    logger.debug(f"{self.name}: failed filing {form_url}: {e}")
-
-        try:
-            self.session.commit()
-        except Exception as e:  # noqa: BLE001
-            self.session.rollback()
-            error_msg = f"Failed to commit broad insider transactions: {str(e)}"
-            errors.append(error_msg)
-            logger.error(f"{self.name}: {error_msg}")
+                    self.session.commit()  # per day, so a stopped run keeps what it has
+                except Exception as e:  # noqa: BLE001
+                    self.session.rollback()
+                    error_msg = f"Failed to commit Form 4 filings of {d}: {e}"
+                    errors.append(error_msg)
+                    logger.error(f"{self.name}: {error_msg}")
 
         return CollectorResult(
             collector_name=self.name,
@@ -223,8 +216,20 @@ class InsiderCollector(BaseCollector):
             finished_at=datetime.now(),
         )
 
+    async def _store_filing(self, client: httpx.AsyncClient, form_url: str, seen: set[str]) -> int:
+        """Download one filing and add its new transactions. Returns how many."""
+        xml = self._extract_ownership_xml(await self._get(client, form_url))
+        added = 0
+        for txn in self._parse_form4(xml, None, form_url) if xml else []:
+            if txn.sec_url in seen or insider_transaction_exists(self.session, txn.sec_url):
+                continue
+            seen.add(txn.sec_url)
+            self.session.add(txn)
+            added += 1
+        return added
+
     async def _get(self, client: httpx.AsyncClient, url: str) -> str:
-        """Rate-limited GET (respects SEC's 10 req/s)."""
+        """Rate-limited GET."""
         await self._rate_limit()
         response = await client.get(url)
         response.raise_for_status()
@@ -293,16 +298,19 @@ class InsiderCollector(BaseCollector):
 
         Lines are: ``Form Type  Company Name  CIK  Date Filed  File Name``. The last
         whitespace token is the submission path; the first is the form type.
+
+        The index has one line for the issuer and one for each insider, with a different
+        folder but the same file name. Keep one, or each trade is stored more than once.
         """
-        urls: list[str] = []
+        urls: dict[str, str] = {}
         for line in idx_text.splitlines():
             parts = line.split()
             if len(parts) < 5 or parts[0] != "4":  # exact Form 4 (not 4/A amendments)
                 continue
             file_name = parts[-1]
             if file_name.startswith("edgar/data/") and file_name.endswith(".txt"):
-                urls.append(f"{self.EDGAR_ARCHIVES}/{file_name}")
-        return urls
+                urls.setdefault(file_name.rsplit("/", 1)[-1], f"{self.EDGAR_ARCHIVES}/{file_name}")
+        return list(urls.values())
 
     def _extract_ownership_xml(self, submission_text: str) -> str | None:
         """Extract the ``<ownershipDocument>`` Form 4 XML from a full submission .txt."""

@@ -70,7 +70,7 @@ from .insight_operations import (
     get_recent_findings,
     save_finding,
 )
-from .job_models import JobRun, last_job_success, record_job_run
+from .job_models import Form4Day, JobRun, last_job_success, record_job_run
 from .manager_models import LlmCall, ManagerDecision, PlaybookChange, PlaybookVersion
 from .retention import RetentionConfig, prune_old_data
 
@@ -156,6 +156,7 @@ __all__ = [
     "ManagerDecision",
     "LlmCall",
     # Scheduler job runs
+    "Form4Day",
     "JobRun",
     "record_job_run",
     "last_job_success",
