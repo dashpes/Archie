@@ -125,8 +125,8 @@ class CongressTradesCollector(BaseCollector):
         """Parse one electronic PTR's transaction table into parse_trade-ready dicts.
 
         Columns: # | Transaction Date | Owner | Ticker | Asset Name | Asset Type |
-        Type | Amount | Comment. Non-equity rows keep ticker '--' and are dropped
-        later by the shared junk-ticker filter.
+        Type | Amount | Comment. Only the asset type "Stock" is kept. An option row can
+        show the ticker of its stock, and a bought put is not a bought share.
         """
         await self._rate_limit()
         r = await client.get(url, headers={"Referer": f"{self.EFD_BASE}/search/"})
@@ -136,9 +136,11 @@ class CongressTradesCollector(BaseCollector):
             cells = re.findall(r"<td[^>]*>(.*?)</td>", row, re.DOTALL)
             if len(cells) < 8:
                 continue
-            txn_date, _owner, ticker, asset, _asset_type, ttype, amount = (
+            txn_date, _owner, ticker, asset, asset_type, ttype, amount = (
                 _strip_html(c) for c in cells[1:8]
             )
+            if asset_type != "Stock":
+                continue
             out.append({
                 "senator": senator,
                 "transaction_date": txn_date,

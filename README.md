@@ -31,7 +31,7 @@ After the daily collection, the service labels new headlines bullish, bearish, o
 ## Install
 
 1. Install Docker and Docker Compose on the server.
-2. Clone the repository.
+2. Clone the repository: `git clone https://github.com/dashpes/Archie.git`.
 3. Copy `.env.example` to `.env` and set the values you need.
 4. Copy `config/robo.yaml.example` to `config/robo.yaml` and `config/research.yaml.example` to `config/research.yaml`.
 5. Build and start the data service:
@@ -220,4 +220,4 @@ ruff check src tests
 
 ## License
 
-MIT
+MIT. See [LICENSE](LICENSE).
