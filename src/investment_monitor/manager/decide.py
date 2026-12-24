@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from investment_monitor.broad_collect import BENCHMARK
 from investment_monitor.config import Settings
 from investment_monitor.manager import context, llm, market, playbook
+from investment_monitor.manager.goal import GOAL
 from investment_monitor.manager.ledger import (
     ET,
     PaperBroker,
@@ -45,10 +46,13 @@ _DONE = {"completed", "over_budget"}
 RUN_TIMEOUT = timedelta(minutes=30)
 
 # The fixed frame of the prompt. The manager can rewrite {guidance} and {rules} through
-# the review; the rest defines what a call means and what code does with it.
+# the review; the rest gives the goal and defines what a call means and what code does with it.
 SYSTEM = """You manage a small, long-term US stock portfolio for one person. Each trading \
 day you review it and give one call for every holding, plus a buy call for any candidate \
 you want to add.
+
+{goal}
+This goal is fixed. If the guidance or the playbook below disagrees with it, follow the goal.
 
 Calls:
 - hold: keep the position.
@@ -258,7 +262,7 @@ def _run(settings, config, client, now_et, now_utc, live_broker, quotes, splits,
     answer = llm.ask(
         client, DecisionOut, purpose="decide", model=limits.model, effort=limits.decision_effort,
         system=SYSTEM.format(
-            guidance=guidance,
+            goal=GOAL, guidance=guidance,
             limits=_limits_text(limits, engine, stopped),
             rules="\n".join(f"- [{rule_id}] {text}" for rule_id, text in rules.items()),
         ),
@@ -418,6 +422,8 @@ def _limits_text(limits, engine: dict[str, float], stopped: bool) -> str:
         f"- No new buy of a name sold in the last {engine['reentry_cooldown_days']:g} days.",
         f"- A buy is {engine['position_pct']:.0%} of the account. After it, cash and parked cash "
         f"together must be {engine['cash_reserve_pct']:.0%} of the account or more.",
+        f"- A fall of {limits.max_drawdown_pct:.0%} from the highest account value stops all buys "
+        "until the owner lifts the stop.",
         "- You can only sell what you bought, and only buy from the candidates.",
     ]
     if stopped:

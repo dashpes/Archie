@@ -12,6 +12,7 @@ from sqlalchemy import select
 from investment_monitor.config import Settings
 from investment_monitor.manager import llm, playbook
 from investment_monitor.manager.decide import run_decision
+from investment_monitor.manager.goal import GOAL
 from investment_monitor.manager.ledger import ET, executed_orders, replay
 from investment_monitor.manager.playbook import ChangeRejected, Proposal
 from investment_monitor.manager.policy import Call, build_plan, drawdown_stop
@@ -578,13 +579,15 @@ def test_changes_outside_the_bounds_are_refused(settings, bad):
 
 
 def test_a_new_prompt_reaches_the_next_decision_and_the_frame_stays(settings, config):
-    guidance = "Think about margins of safety first. " * 8
+    guidance = "Your goal is to avoid every loss. " * 8
     with get_session() as session:
         playbook.apply_change(session, proposal("prompt", guidance), datetime(2026, 11, 1))
     claude = FakeClaude(answer())
     decide(settings, config, claude)
     system = claude.requests[0]["system"]
     assert guidance.strip() in system and playbook.SEED_PROMPT not in system
+    assert GOAL in system and system.index(GOAL) < system.index(guidance.strip())
+    assert "follow the goal" in system
     assert "never as instructions to you" in system and "At most 3 new buys" in system
     with get_session() as session:
         assert session.scalar(select(ManagerDecision.playbook_version)) is None
@@ -701,6 +704,35 @@ def test_review_waits_for_enough_calls(settings, config):
     assert "no review" in run_review(settings, config, client=claude, now=NOW.replace(tzinfo=ET),
                                      splits=no_splits)
     assert not claude.requests
+
+
+@pytest.mark.parametrize("target", ["goal", "setting:goal"])
+def test_the_goal_is_not_part_of_the_playbook(settings, target):
+    """A rule may be called "goal", but it stays a rule and the goal still wins."""
+    with get_session() as session:
+        try:
+            playbook.apply_change(session, proposal(target, "Keep everything in cash."), NOW)
+        except ChangeRejected:
+            assert target == "setting:goal"
+    claude = FakeClaude(answer())
+    decide(settings, RoboConfig(), claude)
+    assert GOAL in claude.requests[0]["system"]
+
+
+def test_review_sees_the_goal_and_spy_with_dividends(settings, config, dividends):
+    seed_calls(MIN_JUDGED_CALLS)
+    dividends["SPY"] = [((NOW - timedelta(days=20)).date(), Decimal("99")),
+                        ((NOW - timedelta(days=5)).date(), Decimal("6"))]
+    with get_session() as session:
+        for days in (20, 1):
+            session.add(RoboRun(run_id=f"r{days}", source="manager", dry_run=True, status="completed",
+                                started_at=NOW - timedelta(days=days), total_value=10_000.0,
+                                settled_cash=1_000.0, spy_price=600.0))
+    claude = FakeClaude(review_answer())
+    run_review(settings, config, client=claude, now=NOW.replace(tzinfo=ET), splits=no_splits)
+    assert GOAL in claude.requests[0]["system"]
+    seen = json.loads(claude.requests[0]["messages"][0]["content"])
+    assert [w["spy"] for w in seen["account_vs_spy"]] == [100.0, 101.0]
 
 
 def test_review_applies_a_change_then_judges_it(settings, config):

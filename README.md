@@ -109,6 +109,12 @@ Non-secret settings live in `config/robo.yaml` and `config/research.yaml`.
 
 ## The money manager
 
+### The goal
+
+The goal is to make as much money as possible in 12 months, after trading costs. The owner accepts a high risk and the loss of all the money in the account. The measure is SPY with dividends.
+
+The goal is in `src/investment_monitor/manager/goal.py`. The bot cannot change this file. If the guidance or a rule disagrees with the goal, the prompt tells Claude to follow the goal.
+
 ### The daily decision
 
 The bot runs at 10:30 ET on each trading day. If that run fails, it tries again at 11:30 and at 12:30.
@@ -150,7 +156,7 @@ These rules apply to the changes:
 - Each change is under test until a review gives it a verdict: kept or rolled back. The same target cannot change again during the test.
 - A review starts only when at least 5 buy or sell calls are 7 days old or older.
 
-The manager cannot change the limits in `config/robo.yaml`, the drawdown stop, the fixed part of the prompt, or the code.
+The manager cannot change the goal, the limits in `config/robo.yaml`, the drawdown stop, the fixed part of the prompt, or the code.
 
 ### Bot commands
 
@@ -185,7 +191,6 @@ The live bot sells only the positions that it bought. The paper positions do not
 
 - The paper account fills each order at the Yahoo quote, with 0.05% slippage.
 - It adds each dividend on the ex-date. A real account gets the cash some days later.
-- The SPY comparison uses price only, so SPY shows about 1% less for each year.
 
 ## Safety guarantees
 

@@ -21,6 +21,7 @@ from investment_monitor.broad_collect import BENCHMARK
 from investment_monitor.config import Settings
 from investment_monitor.manager import llm, market, playbook
 from investment_monitor.manager.context import FACTORS
+from investment_monitor.manager.goal import GOAL
 from investment_monitor.manager.ledger import ET, et_date
 from investment_monitor.manager.playbook import SETTING_BOUNDS, ChangeRejected, Proposal
 from investment_monitor.robo.config import RoboConfig
@@ -42,7 +43,11 @@ MIN_JUDGED_CALLS = 5
 _LOOKBACK_DAYS = 180
 
 SYSTEM = """You review the work of an automated portfolio manager twice a week and improve \
-how it decides. Its aim is to beat SPY after costs over many months.
+how it decides.
+
+{goal}
+This goal is fixed and you cannot change it. Improve how the manager reaches it. Do not \
+write a prompt or a rule that states another goal, or that limits or softens this one.
 
 Three parts can improve:
 - prompt: the guidance text the manager reads before each daily decision.
@@ -56,7 +61,7 @@ account value over time, the current prompt, rules and settings, and the change 
 `factor_results` covers the whole index, not only the calls: for each factor, the return of \
 the best-scored fifth minus the worst-scored fifth since the scores were made. \
 `ready_cash_pct` leaves out idle cash that is parked in SGOV, a Treasury bill fund. The \
-account value includes dividends; SPY is price only, so it lacks about 1% a year.
+account value and `spy` in `account_vs_spy` include dividends. The returns in `calls` do not.
 
 Find the part that caused a problem before you change it. Bad candidates point to the \
 settings. Good candidates with bad calls point to the prompt or the rules. Good calls that \
@@ -82,7 +87,7 @@ Keep what works and change only what the evidence is about.
 - a rule id, existing or new, with the full rule text in `new_value`; null removes the rule. \
 At most {max_rules} rules of {max_chars} characters.
 - "setting:<name>" with a number in `new_value`. Allowed: {settings}.
-It takes effect at once. The definitions of the calls, the order limits, the drawdown stop and the code are \
+It takes effect at once. The goal, the definitions of the calls, the order limits, the drawdown stop and the code are \
 outside your reach.
 
 Write `assessment` for the owner of the account: three to six plain sentences on how the \
@@ -119,11 +124,14 @@ def run_review(
         calls = _judged_calls(session, paper, now_utc, splits)
         if len(calls) < MIN_JUDGED_CALLS:
             return f"no review: {len(calls)} of {MIN_JUDGED_CALLS} calls can be judged"
+        spy_dividends = market.yahoo_dividends([BENCHMARK]).get(BENCHMARK)
+        if spy_dividends is None:
+            raise RuntimeError("Yahoo gave no dividend data for SPY; the comparison needs it.")
         book = playbook.current(session, now_utc)
         evidence = {
             "date": str(now_et.date()),
             "mode": "paper" if paper else "live",
-            "account_vs_spy": _equity(session, paper),
+            "account_vs_spy": _equity(session, paper, spy_dividends),
             "calls": calls,
             "hold_calls": _count_holds(session, paper, now_utc),
             "factor_results": _factor_results(session, now_et.date()),
@@ -138,6 +146,7 @@ def run_review(
     answer = llm.ask(
         client, ReviewOut, purpose="review", model=limits.model, effort=limits.review_effort,
         system=SYSTEM.format(
+            goal=GOAL,
             per_week=playbook.MAX_CHANGES_PER_WEEK, max_rules=playbook.MAX_RULES, max_chars=playbook.MAX_RULE_CHARS,
             prompt_chars=playbook.MAX_PROMPT_CHARS,
             settings=", ".join(f"{n} from {lo} to {hi}" for n, (lo, hi) in SETTING_BOUNDS.items()),
@@ -261,8 +270,8 @@ def _last_close(session: Session, ticker: str, splits: market.Splits) -> float |
     return market.close_today_units(row, splits) if row is not None else None
 
 
-def _equity(session: Session, paper: bool) -> list[dict]:
-    """Account and SPY, both indexed to 100 at the first run. One point per week."""
+def _equity(session: Session, paper: bool, spy_dividends: list) -> list[dict]:
+    """Account and SPY with dividends, both indexed to 100 at the first run. One point per week."""
     rows = list(session.scalars(
         select(RoboRun).where(
             RoboRun.source == "manager", RoboRun.dry_run.is_(paper),
@@ -275,11 +284,17 @@ def _equity(session: Session, paper: bool) -> list[dict]:
     for r in rows:
         weekly[et_date(r.started_at).isocalendar()[:2]] = r
     first = rows[0]
+
+    def spy_value(run: RoboRun) -> float:
+        start, end = et_date(first.started_at), et_date(run.started_at)
+        paid = sum(float(amount) for day, amount in spy_dividends if start < day <= end)
+        return run.spy_price + paid
+
     return [
         {
             "date": str(et_date(r.started_at)),
             "account": round(r.total_value / first.total_value * 100, 1),
-            "spy": round(r.spy_price / first.spy_price * 100, 1),
+            "spy": round(spy_value(r) / first.spy_price * 100, 1),
             "ready_cash_pct": round(r.settled_cash / r.total_value * 100, 1),
         }
         for r in weekly.values()

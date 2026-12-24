@@ -1,8 +1,9 @@
 """The strategy the manager follows, and the log of every change to it.
 
 The playbook is what the manager can change about itself: the guidance part of its
-prompt, a short list of rules, and the bounded settings of the decision engine. Order limits live in ``config/robo.yaml``, which is
-mounted read-only, and the code that enforces them is not reachable from here.
+prompt, a short list of rules, and the bounded settings of the decision engine. The goal
+is in ``goal.py`` and the order limits are in ``config/robo.yaml``, which is mounted
+read-only. Nothing here can reach them, or the code that enforces the limits.
 """
 
 from __future__ import annotations
@@ -60,9 +61,10 @@ SEED_SETTINGS: dict[str, float] = {
     "reentry_cooldown_days": 30,
 }
 SEED_PROMPT = """\
-Your aim is to beat SPY after costs over many months, with drawdowns the owner can live \
-with. Cash is a valid position. Most days need no trade at all. An earlier version of this \
-system traded almost daily, never took its profits, and lost to its own churn. Do not \
+Look for the largest gains that the data supports: fast growth, strong momentum, and good \
+businesses at a wrong price. A volatile stock is fine when the expected gain pays for it. \
+Being aggressive means owning better ideas, not trading more often. An earlier version of \
+this system traded almost daily, never took its profits, and lost to its own churn. Do not \
 repeat that.
 
 Go through the holdings first. For each one, compare the reason you bought it with what \
@@ -76,9 +78,9 @@ SEED_RULES = {
         "Hold unless there is a specific new fact. A price move or a small score change "
         "alone is not a reason to trade."
     ),
-    "quality-first": (
-        "Buy only names with strong quality and growth scores and a reason to own them "
-        "for at least six months."
+    "upside-first": (
+        "Buy the names with the largest expected gain. Each one needs strong growth or "
+        "momentum, or a clear mispricing, and a business that can survive a bad year."
     ),
     "corroborate": (
         "Prefer a buy that two independent kinds of evidence support, such as "
