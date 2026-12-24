@@ -21,6 +21,8 @@ dependencies = [
     "loguru>=0.7.0",
     "httpx>=0.25.0",
     "typer>=0.9.0",
+    # Reads the House PTR PDFs. The parser depends on its text layout: keep the upper bound.
+    "pypdf>=7.4.2,<8",
 ]
 
 [project.optional-dependencies]

@@ -1,4 +1,4 @@
-"""Congressional Trades Collector for House and Senate stock trading disclosures."""
+"""Congressional Trades Collector for Senate stock trading disclosures."""
 
 import html as html_lib
 import re
@@ -25,7 +25,7 @@ class CongressTradesCollector(BaseCollector):
     Collector for congressional stock trading disclosures.
 
     Source is the official Senate eFD system (see ``fetch_senate_efd_trades``).
-    House PTRs are scanned PDFs and remain unsourced.
+    ``HouseTradesCollector`` in ``house_ptr.py`` collects the House PTRs.
 
     Saves discovered trades as CongressionalTrade records, deduplicating on the
     unique constraint.
@@ -41,7 +41,7 @@ class CongressTradesCollector(BaseCollector):
     USER_AGENT = "InvestmentMonitor/1.0 (Congressional Trade Tracker)"
 
     # ------------------------------------------------------------------ #
-    # Senate eFD — the OFFICIAL live source (the House side has no machine-readable feed).
+    # Senate eFD — the OFFICIAL live source for the Senate.
     # ------------------------------------------------------------------ #
     EFD_BASE = "https://efdsearch.senate.gov"
     EFD_HOME = "https://efdsearch.senate.gov/search/home/"
@@ -354,9 +354,8 @@ class CongressTradesCollector(BaseCollector):
         Unlike ``collect(tickers)``, this does NOT filter to a configured universe —
         it is the broad ingestion the insight engine needs (what is Congress quietly
         buying across the WHOLE market, not just names we already hold?). Source is
-        the official Senate eFD system (see ``fetch_senate_efd_trades``); House PTRs
-        are scanned PDFs and remain unsourced. Dedup uses a single in-memory snapshot
-        of existing keys; rows are committed once at the end.
+        the official Senate eFD system (see ``fetch_senate_efd_trades``). Dedup uses a
+        single in-memory snapshot of existing keys; rows are committed once at the end.
 
         Args:
             since: if set, only retain trades on/after this date (bounds run volume).
