@@ -249,7 +249,13 @@ def account_state_from_raw(
         if osym:
             open_order_symbols.append(osym)
 
+    # Public's own total per asset type. Unlike buying power, it should include the
+    # proceeds of a sale that has not settled.
+    equity = [_to_decimal(_first(_as_dict(e), "value")) for e in _first(portfolio, "equity", default=[]) or []]
+    reported_value = sum((v for v in equity if v is not None), Decimal("0")) or None
+
     return AccountState(
+        reported_value=reported_value,
         account_id=account_id,
         account_type=account_type,
         is_cash_account=is_cash,
@@ -517,7 +523,7 @@ class PublicBroker:
 
     # -- order request construction -------------------------------------------
 
-    def _build_order_request(self, order: ProposedOrder) -> Any:
+    def _build_order_request(self, order: ProposedOrder, order_id: str) -> Any:
         """Construct the SDK ``OrderRequest`` for a proposed order.
 
         Always sets ``use_margin=False`` (Public defaults it to True).
@@ -548,7 +554,7 @@ class PublicBroker:
             common["amount"] = order.notional  # notional / dollar order
         if order.order_type is OrderType.LIMIT:
             common["limit_price"] = order.limit_price
-        return OrderRequest(order_id=str(uuid.uuid4()), use_margin=False, **common)
+        return OrderRequest(order_id=order_id, use_margin=False, **common)
 
     def _build_preflight_request(self, order: ProposedOrder) -> Any:
         """Construct the SDK ``PreflightRequest`` (no order_id / use_margin)."""
@@ -618,16 +624,21 @@ class PublicBroker:
             result.message = f"preflight reports marginRequirement={margin_req} (must be 0)"
         return result
 
-    def place_order(self, order: ProposedOrder) -> PlacedOrder:
-        """Place a real order. Refuses when the broker is in dry-run mode."""
+    def place_order(self, order: ProposedOrder, order_id: str | None = None) -> PlacedOrder:
+        """Place a real order. Refuses when the broker is in dry-run mode.
+
+        A caller that stores ``order_id`` before this call can ask the broker about the
+        order later, even when this call gets no answer.
+        """
         if self.dry_run:
             raise SafetyViolation(
                 "place_order called while broker dry_run=True; this should never happen"
             )
-        request = self._build_order_request(order)
+        order_id = order_id or str(uuid.uuid4())
+        request = self._build_order_request(order, order_id)
         result = self.client.place_order(request)
         # place_order returns a NewOrder handle (not a plain model); read its id directly.
-        order_id = str(getattr(result, "order_id", "") or "")
+        order_id = str(getattr(result, "order_id", "") or order_id)
         status = str(getattr(result, "status", "") or "NEW")
         return PlacedOrder(order_id=order_id, status=status, simulated=False, raw={"order_id": order_id})
 

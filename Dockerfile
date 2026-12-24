@@ -1,32 +1,20 @@
 FROM python:3.11-slim
 
+ENV PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+RUN useradd --create-home --uid 1000 app
 WORKDIR /app
 
-# Install cron and other system dependencies
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    cron \
-    && rm -rf /var/lib/apt/lists/*
+# Source first, then install, so the package itself is what gets built.
+COPY pyproject.toml ./
+COPY src ./src
+RUN pip install ".[ai,robo]" tzdata
 
-# Install dependencies
-COPY pyproject.toml .
-RUN pip install --no-cache-dir ".[notifications,ai]"
+# Example configs ship with the image; the real config/ directory is bind-mounted.
+COPY config ./config
+RUN mkdir -p data logs && chown -R app:app /app
+USER app
 
-# Copy application code
-COPY src/ src/
-COPY config/ config/
-
-# Copy cron files and scripts
-COPY cron/ cron/
-COPY scripts/ scripts/
-
-# Make scripts executable
-RUN chmod +x scripts/*.sh
-
-# Create data directories
-RUN mkdir -p data logs
-
-# Set environment
-ENV PYTHONUNBUFFERED=1
-
-# Default command
-CMD ["python", "-m", "investment_monitor.cli", "--type", "regular"]
+CMD ["investment-data", "serve"]

@@ -28,6 +28,8 @@ class RoboRun(Base):
     # Broker-reported unrealized P&L at run start — snapshotted so runs form an
     # equity/P&L time series. Null when the broker reports no cost basis (paper).
     unrealized_pnl: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # SPY at the time of the run, so the account can be compared with the index.
+    spy_price: Mapped[float | None] = mapped_column(Float, nullable=True)
     num_proposed: Mapped[int] = mapped_column(Integer, default=0)
     num_accepted: Mapped[int] = mapped_column(Integer, default=0)
     num_rejected: Mapped[int] = mapped_column(Integer, default=0)

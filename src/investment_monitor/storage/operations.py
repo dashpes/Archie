@@ -5,7 +5,7 @@ from datetime import date, datetime, timedelta
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .models import AlertSent, EarningsDate, ETFHolding, InsiderTransaction, NewsItem, Price
+from .models import InsiderTransaction, NewsItem, Price
 
 
 # Price operations
@@ -94,17 +94,6 @@ def news_exists(session: Session, url: str) -> bool:
     return session.scalar(stmt) is not None
 
 
-def get_unscored_news(session: Session, limit: int = 100) -> list[NewsItem]:
-    """Get news items without relevance scores."""
-    stmt = (
-        select(NewsItem)
-        .where(NewsItem.relevance_score.is_(None))
-        .order_by(NewsItem.created_at.desc())
-        .limit(limit)
-    )
-    return list(session.scalars(stmt))
-
-
 def get_unclassified_news(session: Session, limit: int = 200) -> list[NewsItem]:
     """Ticker-tagged news items with no sentiment label yet (newest first).
 
@@ -133,89 +122,5 @@ def get_recent_news(
 
 
 # Alert operations
-def save_alert(session: Session, alert: AlertSent) -> int:
-    """Save an alert record, returning its ID."""
-    session.add(alert)
-    session.flush()
-    return alert.id
-
-
-def get_recent_alerts(
-    session: Session, hours: int = 24, alert_type: str | None = None
-) -> list[AlertSent]:
-    """Get recently sent alerts."""
-    cutoff = datetime.now() - timedelta(hours=hours)
-    stmt = select(AlertSent).where(AlertSent.sent_at >= cutoff)
-    if alert_type:
-        stmt = stmt.where(AlertSent.alert_type == alert_type)
-    stmt = stmt.order_by(AlertSent.sent_at.desc())
-    return list(session.scalars(stmt))
-
-
-def alert_exists_by_dedup_key(
-    session: Session, dedup_key: str, hours: int = 24
-) -> bool:
-    """Check if an alert with this dedup key was sent recently."""
-    cutoff = datetime.now() - timedelta(hours=hours)
-    stmt = select(AlertSent.id).where(
-        AlertSent.dedup_key == dedup_key, AlertSent.sent_at >= cutoff
-    )
-    return session.scalar(stmt) is not None
-
-
 # Earnings operations
-def save_earnings_date(session: Session, earnings: EarningsDate) -> int:
-    """Save an earnings date, returning its ID."""
-    session.add(earnings)
-    session.flush()
-    return earnings.id
-
-
-def get_upcoming_earnings(
-    session: Session, tickers: list[str], days_ahead: int = 14
-) -> list[EarningsDate]:
-    """Get upcoming earnings dates for given tickers."""
-    today = date.today()
-    cutoff = today + timedelta(days=days_ahead)
-    stmt = (
-        select(EarningsDate)
-        .where(
-            EarningsDate.ticker.in_(tickers),
-            EarningsDate.earnings_date >= today,
-            EarningsDate.earnings_date <= cutoff,
-        )
-        .order_by(EarningsDate.earnings_date)
-    )
-    return list(session.scalars(stmt))
-
-
 # ETF operations
-def save_etf_holdings(session: Session, holdings: list[ETFHolding]) -> int:
-    """Save ETF holdings, returning count saved."""
-    session.add_all(holdings)
-    session.flush()
-    return len(holdings)
-
-
-def get_etf_holdings(
-    session: Session, etf_ticker: str, as_of_date: date | None = None
-) -> list[ETFHolding]:
-    """Get ETF holdings for a given date (or latest)."""
-    if as_of_date is None:
-        # Get most recent date
-        stmt = (
-            select(ETFHolding.as_of_date)
-            .where(ETFHolding.etf_ticker == etf_ticker)
-            .order_by(ETFHolding.as_of_date.desc())
-            .limit(1)
-        )
-        as_of_date = session.scalar(stmt)
-        if as_of_date is None:
-            return []
-
-    stmt = (
-        select(ETFHolding)
-        .where(ETFHolding.etf_ticker == etf_ticker, ETFHolding.as_of_date == as_of_date)
-        .order_by(ETFHolding.weight_pct.desc())
-    )
-    return list(session.scalars(stmt))

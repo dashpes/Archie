@@ -2,65 +2,49 @@
 
 from .database import get_session, init_db
 from .models import (
-    AlertSent,
     Base,
-    EarningsDate,
-    ETFHolding,
     InsiderTransaction,
     NewsItem,
     Price,
 )
 from .operations import (
-    alert_exists_by_dedup_key,
-    get_etf_holdings,
     get_insider_transactions,
     get_latest_price,
     get_prices,
-    get_recent_alerts,
     get_recent_news,
-    get_upcoming_earnings,
     get_unclassified_news,
-    get_unscored_news,
     insider_transaction_exists,
     news_exists,
     price_exists,
-    save_alert,
-    save_earnings_date,
-    save_etf_holdings,
     save_insider_transaction,
     save_news_item,
     save_price,
     save_prices,
 )
 from .research_models import (
-    CANDIDATE_STATUSES,
-    CandidateScore,
     CongressionalTrade,
-    PerformanceTracker,
-    ResearchProfile,
-    ResearchReport,
     SimulationResult,
     StockCandidate,
 )
 from .research_operations import (
     get_candidate_by_ticker,
-    get_candidates_by_status,
-    get_high_scoring_candidates,
-    get_latest_report,
-    get_latest_score,
-    get_or_create_default_profile,
-    get_records_needing_update,
-    get_score_history,
     get_simulation_results,
-    get_top_candidates,
     get_trades_for_ticker,
+    get_universe_tickers,
+    mark_universe,
     save_candidate,
     save_congressional_trade,
-    save_performance_record,
-    save_profile,
-    save_report,
-    save_score,
     save_simulation_result,
+)
+from .scoring_models import (
+    FundamentalsSnapshot,
+    TickerScore,
+    latest_score,
+    latest_snapshot,
+    save_snapshot,
+    stale_snapshot_tickers,
+    top_scores,
+    upsert_score,
 )
 from .robo_models import RoboOrder, RoboRun
 from .robo_operations import (
@@ -73,64 +57,8 @@ from .robo_operations import (
     save_robo_order,
     save_robo_run,
 )
-from .memory_models import MemoryEmbedding
-from .memory_operations import (
-    cosine_similarity,
-    is_duplicate,
-    save_embedding,
-    search_similar,
-)
-from .thesis_models import LIVE_THESIS_STATUSES, Thesis, ThesisStatus
-from .thesis_operations import (
-    bench_thesis,
-    exit_thesis,
-    get_active_symbols,
-    get_active_theses,
-    get_all_theses,
-    get_last_exited_thesis,
-    get_thesis,
-    invalidate_thesis,
-    record_conviction_update,
-    save_thesis,
-    set_target_weight,
-    update_high_water,
-)
-from .learning_models import (
-    LEARNING_KIND_ACCURACY_MODIFIER,
-    LEARNING_KIND_OUTCOME,
-    LEARNING_KIND_SHADOW_OUTCOME,
-    LEARNING_KIND_WEIGHT_ADAPTATION,
-    LearningEvent,
-)
-from .learning_operations import (
-    accuracy_stats_for_symbol,
-    get_outcome_symbols,
-    get_recent_outcomes,
-    outcome_exists_for_date,
-    outcome_metrics,
-    record_learning_event,
-    record_thesis_outcome,
-)
 from .event_models import SIGNAL_ITEM_CODES, MaterialEvent
 from .event_operations import get_material_events, material_event_exists
-from .shadow_models import (
-    SHADOW_SOURCE_CONFLUENCE,
-    SHADOW_SOURCE_DISCOVERY,
-    SHADOW_SOURCE_GATE,
-    SHADOW_STATUS_CLOSED,
-    SHADOW_STATUS_OPEN,
-    ShadowEntry,
-)
-from .shadow_operations import (
-    close_shadow_entry,
-    get_open_shadow_entries,
-    get_shadow_entries,
-    has_open_shadow,
-    mark_shadow_entry,
-    record_shadow_entry,
-    shadow_ref_ids,
-    shadow_summary,
-)
 from .insight_models import (
     FINDING_CONGRESS_CLUSTER,
     FINDING_INSIDER_CLUSTER,
@@ -142,7 +70,14 @@ from .insight_operations import (
     get_recent_findings,
     save_finding,
 )
+from .ftd_models import FailToDeliver
+from .institutional_models import InstitutionalHolding, InstitutionalQuarter
+from .job_models import Form4Day, JobRun, last_job_success, record_job_run
+from .manager_models import LlmCall, ManagerDecision, PlaybookChange, PlaybookVersion
+from .options_models import OptionsSummary
 from .retention import RetentionConfig, prune_old_data
+from .short_interest_models import ShortInterest
+from .short_volume import ShortVolume
 
 __all__ = [
     # Database
@@ -153,8 +88,6 @@ __all__ = [
     "Price",
     "InsiderTransaction",
     "NewsItem",
-    "AlertSent",
-    "EarningsDate",
     "ETFHolding",
     # Core operations
     "save_price",
@@ -167,50 +100,33 @@ __all__ = [
     "insider_transaction_exists",
     "save_news_item",
     "news_exists",
-    "get_unscored_news",
     "get_unclassified_news",
     "get_recent_news",
-    "save_alert",
-    "get_recent_alerts",
-    "alert_exists_by_dedup_key",
-    "save_earnings_date",
-    "get_upcoming_earnings",
-    "save_etf_holdings",
-    "get_etf_holdings",
     # Research models
-    "CANDIDATE_STATUSES",
-    "ResearchProfile",
     "StockCandidate",
-    "CandidateScore",
-    "ResearchReport",
-    "PerformanceTracker",
     "CongressionalTrade",
     "SimulationResult",
-    # Research operations - Profile
-    "get_or_create_default_profile",
-    "save_profile",
     # Research operations - Candidate
     "save_candidate",
     "get_candidate_by_ticker",
-    "get_candidates_by_status",
-    "get_top_candidates",
     # Research operations - Score
-    "save_score",
-    "get_latest_score",
-    "get_score_history",
-    # Research operations - Report
-    "save_report",
-    "get_latest_report",
-    # Research operations - Performance
-    "save_performance_record",
-    "get_records_needing_update",
     # Research operations - Congressional Trade
     "save_congressional_trade",
     "get_trades_for_ticker",
     # Research operations - Simulation
     "save_simulation_result",
     "get_simulation_results",
-    "get_high_scoring_candidates",
+    "get_universe_tickers",
+    "mark_universe",
+    # Fundamentals snapshots + ticker scores
+    "FundamentalsSnapshot",
+    "TickerScore",
+    "save_snapshot",
+    "latest_snapshot",
+    "stale_snapshot_tickers",
+    "upsert_score",
+    "latest_score",
+    "top_scores",
     # Robo advisor models
     "RoboRun",
     "RoboOrder",
@@ -223,55 +139,11 @@ __all__ = [
     "get_filled_robo_orders",
     "get_unfilled_placed_orders",
     "count_placed_orders_today",
-    # Thesis store (autonomous investor)
-    "Thesis",
-    "ThesisStatus",
-    "LIVE_THESIS_STATUSES",
-    "get_active_theses",
-    "get_all_theses",
-    "get_thesis",
-    "save_thesis",
-    "record_conviction_update",
-    "set_target_weight",
-    "invalidate_thesis",
-    "exit_thesis",
-    "bench_thesis",
-    "update_high_water",
-    "get_last_exited_thesis",
-    "get_active_symbols",
-    # Learning / feedback ledger (Phase 6)
-    "LearningEvent",
-    "LEARNING_KIND_OUTCOME",
-    "LEARNING_KIND_ACCURACY_MODIFIER",
-    "LEARNING_KIND_SHADOW_OUTCOME",
-    "LEARNING_KIND_WEIGHT_ADAPTATION",
-    "record_learning_event",
-    "record_thesis_outcome",
-    "get_recent_outcomes",
-    "get_outcome_symbols",
-    "outcome_exists_for_date",
-    "accuracy_stats_for_symbol",
-    "outcome_metrics",
     # Material corporate events (SEC 8-K)
     "MaterialEvent",
     "SIGNAL_ITEM_CODES",
     "material_event_exists",
     "get_material_events",
-    # Shadow ledger (considered-but-not-traded theses)
-    "ShadowEntry",
-    "SHADOW_SOURCE_CONFLUENCE",
-    "SHADOW_SOURCE_DISCOVERY",
-    "SHADOW_SOURCE_GATE",
-    "SHADOW_STATUS_OPEN",
-    "SHADOW_STATUS_CLOSED",
-    "record_shadow_entry",
-    "has_open_shadow",
-    "shadow_ref_ids",
-    "get_open_shadow_entries",
-    "get_shadow_entries",
-    "mark_shadow_entry",
-    "close_shadow_entry",
-    "shadow_summary",
     # Confluence / insight engine
     "ConfluenceFinding",
     "FINDING_INSIDER_CLUSTER",
@@ -283,7 +155,23 @@ __all__ = [
     # Retention / cleanup
     "RetentionConfig",
     "prune_old_data",
-    # Semantic memory (Phase 5)
+    # Money manager
+    "PlaybookVersion",
+    "PlaybookChange",
+    "ManagerDecision",
+    "LlmCall",
+    # Free market data: stored only, not in a score or in the briefing
+    "FailToDeliver",
+    "InstitutionalHolding",
+    "InstitutionalQuarter",
+    "OptionsSummary",
+    "ShortInterest",
+    "ShortVolume",
+    # Scheduler job runs
+    "Form4Day",
+    "JobRun",
+    "record_job_run",
+    "last_job_success",
     "MemoryEmbedding",
     "save_embedding",
     "search_similar",

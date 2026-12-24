@@ -26,8 +26,13 @@ import os
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from loguru import logger
+
+if TYPE_CHECKING:
+    from investment_monitor.config import Settings
+    from investment_monitor.robo.config import RoboConfig
 
 
 @dataclass(frozen=True)
@@ -39,6 +44,9 @@ class ControlState:
     reason: str = ""
     updated_at: str = ""
     updated_by: str = ""
+    # Drawdown is measured from this time on. Blank means the whole run history,
+    # which is the stricter reading, so a lost file cannot lift the drawdown stop.
+    peak_reset_at: str = ""
 
     extra: dict = field(default_factory=dict, repr=False, compare=False)
 
@@ -60,13 +68,15 @@ def load_control(db_path: str | Path) -> ControlState:
         return ControlState()
     if not isinstance(data, dict):
         return ControlState()
-    known = {"trading_paused", "force_dry_run", "reason", "updated_at", "updated_by"}
+    known = {"trading_paused", "force_dry_run", "reason", "updated_at", "updated_by",
+             "peak_reset_at"}
     return ControlState(
         trading_paused=bool(data.get("trading_paused", False)),
         force_dry_run=bool(data.get("force_dry_run", False)),
         reason=str(data.get("reason", "") or ""),
         updated_at=str(data.get("updated_at", "") or ""),
         updated_by=str(data.get("updated_by", "") or ""),
+        peak_reset_at=str(data.get("peak_reset_at", "") or ""),
         extra={k: v for k, v in data.items() if k not in known},
     )
 
@@ -93,6 +103,7 @@ def _update(
     *,
     updated_by: str,
     reason: str | None = None,
+    peak_reset_at: str | None = None,
     **flags: bool,
 ) -> ControlState:
     current = load_control(db_path)
@@ -102,6 +113,7 @@ def _update(
         reason=current.reason if reason is None else reason[:300],
         updated_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
         updated_by=updated_by,
+        peak_reset_at=current.peak_reset_at if peak_reset_at is None else peak_reset_at,
         extra=current.extra,
     )
     _write(db_path, new)
@@ -123,6 +135,12 @@ def set_paused(
     return state
 
 
+def reset_peak(db_path: str | Path, *, updated_by: str = "cli") -> ControlState:
+    """Lift the drawdown stop: measure drawdown from now on."""
+    now = datetime.now(timezone.utc).replace(tzinfo=None).isoformat(timespec="seconds")
+    return _update(db_path, peak_reset_at=now, updated_by=updated_by)
+
+
 def set_force_dry_run(
     db_path: str | Path, forced: bool, *, reason: str = "", updated_by: str = "cli"
 ) -> ControlState:
@@ -139,3 +157,21 @@ def set_force_dry_run(
         by=updated_by,
     )
     return state
+
+
+def resolve_dry_run(
+    config: RoboConfig, settings: Settings, override: bool | None
+) -> bool:
+    """Live only when every kill-switch is off AND config/override permit it.
+
+    The control file (written by the dashboard/CLI) is one-way: it can force
+    paper mode here, but clearing it never arms live trading — that still takes
+    the .env kill-switch AND config/override agreeing.
+    """
+    if settings.robo_force_dry_run:
+        return True
+    if load_control(settings.db_path).force_dry_run:
+        return True
+    if override is not None:
+        return override
+    return config.dry_run

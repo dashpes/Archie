@@ -38,6 +38,12 @@ _PTR_HTML = """
 <td>SOME MUNI BOND</td><td>Corporate Bond</td><td>Sale (Full)</td>
 <td>$1,001 - $15,000</td><td>--</td>
 </tr>
+<tr>
+<td>3</td><td>06/04/2026</td><td>Self</td>
+<td><a href="https://x">AAPL</a></td>
+<td>Apple Inc Option Type: Put</td><td>Stock Option</td><td>Purchase</td>
+<td>$15,001 - $50,000</td><td>--</td>
+</tr>
 </table>
 """
 
@@ -65,7 +71,8 @@ def test_parse_efd_ptr_page(tmp_path):
     rows = asyncio.run(c._parse_efd_ptr_page(
         client, "https://efdsearch.senate.gov/search/view/ptr/x/", "John Doe", "06/30/2026"
     ))
-    assert len(rows) == 2
+    # The bond and the put option are not share trades.
+    assert [r["ticker"] for r in rows] == ["NVDA"]
     stock = rows[0]
     assert stock["ticker"] == "NVDA" and stock["type"] == "Purchase"
     assert stock["amount"] == "$100,001 - $250,000"
@@ -75,15 +82,16 @@ def test_parse_efd_ptr_page(tmp_path):
     assert trade.ticker == "NVDA" and trade.trade_type == "buy"
     assert trade.trade_date == date(2026, 6, 2)
     assert trade.source_url.endswith("/ptr/x/")
-    # The bond row has ticker '--' -> dropped by the junk filter.
-    assert c.parse_trade(rows[1], "Senate") is None
 
 
 def _seed_congress(s, ticker, politician, *, days_ago=3, amount="$100,001 - $250,000",
-                   trade_type="buy"):
+                   trade_type="buy", disclosed_days_ago=None):
     s.add(CongressionalTrade(
         ticker=ticker, politician=politician, chamber="Senate", trade_type=trade_type,
         amount_range=amount, trade_date=TODAY - timedelta(days=days_ago),
+        disclosure_date=(
+            None if disclosed_days_ago is None else TODAY - timedelta(days=disclosed_days_ago)
+        ),
     ))
 
 
@@ -98,6 +106,18 @@ def test_gather_congress_evidence_buys_only(tmp_path):
     assert len(ev) == 1
     assert ev[0].source == "congress" and ev[0].actor == "Sen A"
     assert ev[0].value == 175000.5
+
+
+def test_congress_window_uses_the_disclosure_date(tmp_path):
+    init_db(tmp_path / "t.db")
+    with get_session() as s:
+        _seed_congress(s, "LATE", "Rep A", days_ago=44, disclosed_days_ago=1)
+        _seed_congress(s, "FUTR", "Rep B", days_ago=5, disclosed_days_ago=-1)
+        _seed_congress(s, "GONE", "Rep C", days_ago=60, disclosed_days_ago=31)
+        _seed_congress(s, "OLD", "Rep D", days_ago=400, disclosed_days_ago=1)
+    with get_session() as s:
+        ev = gather_congress_evidence(s, 30, TODAY)
+    assert [(e.ticker, e.date) for e in ev] == [("LATE", TODAY - timedelta(days=44))]
 
 
 def test_congress_only_cluster_is_a_finding(tmp_path):

@@ -1,466 +1,234 @@
 # Archie
 
-A personal investment monitoring system that tracks your portfolio, collects market data, generates alerts based on configurable rules, and delivers daily/weekly digests.
+Archie is a two-part system that runs in Docker on a home server.
 
-## Features
+- The **data service** collects market-wide data, labels news, and detects cross-source confluence.
+- The **bot** is a money manager. Claude reads that data one time each trading day and gives a buy, sell, or hold call for each name. Code sets the size of each order and applies the limits. The bot trades a paper account, or a cash-only Public.com account.
 
-- **Price Monitoring**: Track daily price movements, detect significant drops/rises
-- **Volume Alerts**: Detect unusual trading volume spikes
-- **Insider Tracking**: Monitor SEC Form 4 filings for insider buying/selling
-- **News Aggregation**: Collect news from RSS feeds, filter by relevance
-- **Earnings Calendar**: Get notified before earnings announcements
-- **ETF Holdings**: Track changes in ETF compositions
-- **AI Analysis**: Local LLM for news relevance scoring, Claude API for weekly synthesis
-- **Flexible Notifications**: Console, Discord (digests), and iMessage (robo trade/error/daily alerts on macOS)
-- **Robo Advisor**: Cash-only, long-only autonomous rebalancing of a Public.com account, with a deterministic guardrail gate the LLM cannot bypass (see [Robo Advisor](#robo-advisor))
+## What the data service collects
 
-## Quick Start
+| Source | Data | Cadence |
+|---|---|---|
+| SEC EDGAR | Form 4 insider transactions, market-wide | Daily, 06:30 ET |
+| SEC EDGAR | 8-K material events | Daily, 06:30 ET |
+| Yahoo Finance | Daily OHLCV for insider-active names | Daily, 06:30 ET |
+| Senate eFD | Senate trade disclosures | Daily, 06:30 ET |
+| House Clerk | House trade disclosures (electronic filings only) | Daily, 06:40 ET |
+| SEC | Fails-to-deliver balances of universe members | Daily, 06:45 ET |
+| SEC | Institutional 13F totals for each universe member, one time each quarter | Daily check, 05:45 ET |
+| FINRA API | Daily short sale volume, and short interest two times a month | Daily, 06:50 ET |
+| Public.com | Option summary for each holding and candidate (bot service) | Weekdays, 15:45 ET |
+| RSS | Market-wide headlines with cashtags | Hourly |
+| Wikipedia | S&P 500 and Nasdaq-100 membership | Sunday, 05:00 ET |
+| Yahoo Finance | Fundamentals for the stalest universe members, 150 per run | Daily, 05:30 ET |
 
-### 1. Install
+The service sends at most 5 requests per second to the SEC, which is half of the permitted rate. It downloads the Form 4 filings of each day one time. The first run reads 7 trading days and takes about 15 minutes.
 
-```bash
-# Clone
-git clone https://github.com/dashpes/Archie.git
-cd Archie
+The House trades go into the confluence detector with the Senate trades. The 13F, fails, short volume, short interest, and option data are only stored. They have no effect on a score or on the briefing.
 
-# Create virtual environment
-python3 -m venv .venv
-source .venv/bin/activate
+A new 13F quarter arrives about 11 weeks after the quarter ends. The load needs about 1 GB of memory and 100 MB of temporary disk.
 
-# Install with all extras
-pip install -e ".[dev,ai,notifications]"
-```
+The FINRA sources need a free API credential. Without it, the service skips them. FINRA permits non-commercial use only. To do a check of the credential, run `scripts/check_finra_api.py`. To do a check of the option data, run `scripts/check_options_shape.py` in market hours.
 
-### 2. Configure
+Immediately before the decision, the bot also fetches this data from Yahoo Finance:
 
-```bash
-# Copy example configs
-cp config/portfolio.yaml.example config/portfolio.yaml
-cp config/alerts.yaml.example config/alerts.yaml
+- The headlines of each name in the briefing.
+- The market indicators: WTI crude, natural gas, gold, copper, the 3-month and 10-year Treasury yields, the US dollar index, the VIX, and the S&P 500.
 
-# Edit your portfolio
-nano config/portfolio.yaml
-```
+The bot does not store the indicators. If an indicator has no value from the last five days, the bot leaves it out of the briefing.
 
-**portfolio.yaml example:**
-```yaml
-holdings:
-  - ticker: AAPL
-    shares: 50
-    cost_basis: 165.00
-    thesis: "Services growth driving margin expansion"
+After the daily collection, the service labels new headlines bullish, bearish, or neutral, runs the confluence detector, and scores every universe member from stored data. Scores are numeric and deterministic: five factors mapped through fixed bands, then a weighted mean. Retention runs on Sunday at 04:00 ET.
 
-  - ticker: MSFT
-    shares: 30
-    cost_basis: 380.00
-    thesis: "Azure cloud growth, AI integration"
+## Install
 
-watchlist:
-  - ticker: GOOGL
-    reason: "Waiting for better entry"
-    target_price: 140.00
-```
-
-### 3. Run
+1. Install Docker and Docker Compose on the server.
+2. Clone the repository: `git clone https://github.com/dashpes/Archie.git`.
+3. Copy `.env.example` to `.env` and set the values you need.
+4. Copy `config/robo.yaml.example` to `config/robo.yaml` and `config/research.yaml.example` to `config/research.yaml`.
+5. Build and start the data service:
 
 ```bash
-# Regular monitoring (collect data + immediate alerts)
-investment-monitor --type regular
-
-# Daily digest
-investment-monitor --type digest
-
-# Weekly AI synthesis (requires ANTHROPIC_API_KEY)
-investment-monitor --type weekly
-
-# Dry run (show what would happen)
-investment-monitor --dry-run
+docker compose build
+docker compose up -d data
 ```
 
-## API Requirements & Estimated Costs
+6. Set `ANTHROPIC_API_KEY` in `.env`. Then start the bot:
 
-### Required APIs (Free)
+```bash
+docker compose up -d bot
+```
 
-| API/Service | Purpose | Auth Required | Rate Limits |
-|-------------|---------|---------------|-------------|
-| **Yahoo Finance (yfinance)** | Stock prices, earnings calendar, fundamentals | No | ~30 req/min |
-| **SEC EDGAR** | Insider transactions (Form 4 filings) | No | 10 req/sec |
-| **Congressional Trading** | Congressional stock disclosures | No | Public S3 data |
-| **RSS Feeds** | News aggregation (Yahoo Finance, Seeking Alpha) | No | ~30 req/min |
+The `data/` directory must be on a local disk. SQLite in WAL mode is not safe on NFS, SMB, or CIFS.
 
-### Optional APIs
+### Optional: local LLM
 
-| API/Service | Purpose | Free Tier | Paid Pricing |
-|-------------|---------|-----------|--------------|
-| **Anthropic Claude** | Weekly AI synthesis & research reports | None | See below |
-| **Ollama (Local)** | News relevance scoring, sentiment analysis | Unlimited (self-hosted) | Free |
-| **SendGrid** | Email notifications | 100 emails/day | $19.95/mo for 50K emails |
-| **Slack Webhooks** | Slack notifications | Unlimited | Free |
-| **Finnhub** | Financial data (configured but unused) | 60 req/min | Varies |
+The sentiment labeler uses Ollama. To run Ollama in the same compose project:
 
-### Claude API Pricing (Anthropic)
+1. Set `OLLAMA_HOST=http://ollama:11434` in `.env`.
+2. Start the profile: `docker compose --profile ollama up -d`.
+3. Pull a model: `docker compose exec ollama ollama pull phi3:mini`.
 
-The weekly synthesis feature uses Claude Sonnet. Current pricing (2026):
+Without Ollama, the `label` job leaves sentiment empty and the rest of the pipeline continues.
 
-| Model | Input (per M tokens) | Output (per M tokens) |
-|-------|---------------------|----------------------|
-| Claude Haiku 4.5 | $1.00 | $5.00 |
-| **Claude Sonnet 4.5** | $3.00 | $15.00 |
-| Claude Opus 4.5 | $5.00 | $25.00 |
+## Operate
 
-**Estimated monthly cost**: $1-5/month for typical usage (1-2 weekly syntheses). The codebase includes a configurable monthly spending limit (default: $5.00).
+Run a job by hand inside the container:
 
-### Cost Optimization Tips
+```bash
+docker compose exec data investment-data collect --days-back 3
+docker compose exec data investment-data label
+docker compose exec data investment-data insights
+docker compose exec data investment-data universe
+docker compose exec data investment-data fundamentals
+docker compose exec data investment-data score
+docker compose exec data investment-data research top
+docker compose exec data investment-data prune
+```
 
-1. **Use Ollama for local AI** - Free news scoring and sentiment analysis
-2. **Batch API requests** - 50% discount on Claude API for async processing
-3. **Prompt caching** - 90% savings on repeated context with Claude
-4. **Console notifications only** - Skip SendGrid/Slack for zero notification costs
+Check the service:
 
-### Total Estimated Monthly Costs
+```bash
+docker compose ps                      # healthy = heartbeat under 5 minutes old
+docker compose logs -f data
+docker compose exec data investment-data health data 300
+```
 
-| Usage Level | Description | Est. Cost |
-|-------------|-------------|-----------|
-| **Free** | yfinance + SEC + console logging + Ollama | $0/mo |
-| **Basic AI** | Free + Claude weekly synthesis | $1-5/mo |
-| **Full Featured** | Basic AI + SendGrid email notifications | $20-25/mo |
+Research commands (discovery, top candidates, simulations) sit under `investment-data research --help`.
+
+## How the scheduler works
+
+- One process per container runs a loop with a 60 second tick.
+- Each job is a CLI subcommand run as a subprocess with a timeout. A hung fetch is killed. A crash cannot stop the loop.
+- Jobs run one at a time, in list order.
+- Every attempt is recorded in the `job_runs` table. A job is due when no success exists since its most recent slot, so a missed slot is caught up at the next tick.
+- After three consecutive failures of one job, the service sends an email.
 
 ## Configuration
 
-### Environment Variables
+Secrets and environment settings live in `.env`. See `.env.example` for each key.
 
-Create a `.env` file:
+| Key | Purpose |
+|---|---|
+| `SMTP_*`, `EMAIL_FROM`, `EMAIL_TO` | Email for trade confirmations and failures. Gmail needs an App Password. |
+| `SEC_CONTACT_EMAIL` | Contact in the SEC EDGAR User-Agent. Set it to your email. |
+| `FINRA_CLIENT_ID`, `FINRA_CLIENT_SECRET` | FINRA API credential. Blank skips short volume and short interest. |
+| `OLLAMA_HOST` | Ollama endpoint for the sentiment labeler. |
+| `PUBLIC_API_TOKEN` | Public.com API secret for the bot. |
+| `ROBO_FORCE_DRY_RUN` | Kill switch. Keep `true` until you go live. |
+| `RETENTION_*_DAYS` | Rows older than these windows are pruned. `0` keeps everything. |
 
-```bash
-# Optional: Claude API for weekly synthesis
-ANTHROPIC_API_KEY=sk-ant-xxx
+Non-secret settings live in `config/robo.yaml` and `config/research.yaml`.
 
-# Optional: Slack notifications
-SLACK_WEBHOOK_URL=https://hooks.slack.com/xxx
+## The money manager
 
-# Optional: Email notifications
-SENDGRID_API_KEY=SG.xxx
+### The goal
 
-# Ollama endpoint (default: localhost)
-OLLAMA_HOST=http://localhost:11434
-```
+The goal is to make as much money as possible in 12 months, after trading costs. The owner accepts a high risk and the loss of all the money in the account. The measure is SPY with dividends.
 
-### Alert Thresholds
+The goal is in `src/investment_monitor/manager/goal.py`. The bot cannot change this file. If the guidance or a rule disagrees with the goal, the prompt tells Claude to follow the goal.
 
-Edit `config/alerts.yaml`:
+### The daily decision
 
-```yaml
-price:
-  enabled: true
-  daily_drop_pct: 3.0      # Alert if drops > 3%
-  daily_rise_pct: 5.0      # Alert if rises > 5%
-  weekly_drop_pct: 7.0     # Alert if weekly drop > 7%
-  below_cost_basis: true   # Alert if below your cost basis
+The bot runs at 10:30 ET on each trading day. If that run fails, it tries again at 11:30 and at 12:30.
 
-volume:
-  enabled: true
-  lookback_days: 20
-  multiplier: 2.5          # Alert if volume > 2.5x average
+1. The bot calculates the account from its own orders (paper) or reads it from Public.com (live).
+2. It selects candidates from the S&P 500 and the Nasdaq-100 by a weighted factor score.
+3. It sends one briefing to Claude: the holdings, the candidates, the scores, the fundamentals, the market indicators, the news, the filings, and its own earlier reasons.
+4. Claude gives a call for each holding and for each candidate that it wants to buy.
+5. Code drops each call that breaks a limit. Then the guardrail gate examines each order.
+6. The bot puts idle cash in SGOV, or takes it out, to reach the percentage that Claude gave.
+7. The bot records each call, its reason, and its result.
 
-insider:
-  enabled: true
-  min_buy_value: 100000    # Minimum insider buy to alert
-  min_sell_value: 500000   # Minimum insider sell to alert
-  alert_ceo_cfo_any: true  # Alert any CEO/CFO transaction
+A sell closes the full position. A buy opens a new position. There are no partial sells and no additions to a position. This rule prevents the daily weight changes that caused too many trades in the earlier version.
 
-earnings:
-  enabled: true
-  lookahead_days: 7        # Alert N days before earnings
+A buy is 20% of the account at the start. The manager can change this between 5% and 20%. Public.com refuses an order below $5 for part of a share, so the account must have at least $25 for a buy of 20%.
 
-news:
-  enabled: true
-  min_relevance_score: 5.0 # 0-10 scale (requires Ollama)
-```
+The bot can take a profit at any time after a gain of 10%. Below that gain, it must hold a position for 30 days, unless the loss is 10% or more.
 
-## Deployment
+### Idle cash
 
-### Option A: Systemd (Linux)
+SGOV is a fund of US Treasury bills with a maturity of three months or less. It pays a monthly dividend. The bot uses it as follows:
 
-```bash
-# Copy to /opt
-sudo cp -r . /opt/investment-monitor
-cd /opt/investment-monitor
+- SGOV counts as cash. It uses no weekly buy, and the 30-day hold does not apply.
+- The size limits for one stock do not apply. The settled-cash limit and the daily order limit apply.
+- Cash from a sale of SGOV settles on the next trading day. Then it can buy a stock.
+- The bot ignores a change of less than 2% of the account, or less than $5.
+- To stop new buys of SGOV, add it to `blocklist` in `config/robo.yaml`.
 
-# Setup venv
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -e ".[ai,notifications]"
+### Self-improvement
 
-# Install systemd services
-sudo cp systemd/*.service systemd/*.timer /etc/systemd/system/
+A review runs on Wednesday at 18:00 ET and on Saturday at 10:00 ET. It compares the earlier calls with the results and with SPY. It can then change one of these parts:
 
-# Edit services to set your username
-sudo nano /etc/systemd/system/investment-monitor.service
+- the guidance text in the prompt of the manager
+- the rules
+- the settings of the decision engine: factor weights, candidate count, minimum score, position size, cash reserve, and the hold, take-profit, early-exit, and re-entry settings
 
-# Enable timers
-sudo systemctl daemon-reload
-sudo systemctl enable --now investment-monitor.timer
-sudo systemctl enable --now investment-digest.timer
-sudo systemctl enable --now investment-weekly.timer
+These rules apply to the changes:
 
-# Check status
-systemctl list-timers | grep investment
-journalctl -u investment-monitor -f
-```
+- There are at most two changes in a calendar week.
+- A change takes effect immediately. The bot sends an email with the reason and the undo command.
+- Each change is under test until a review gives it a verdict: kept or rolled back. The same target cannot change again during the test.
+- A review starts only when at least 5 buy or sell calls are 7 days old or older.
 
-### Option B: Docker
+The manager cannot change the goal, the limits in `config/robo.yaml`, the drawdown stop, the fixed part of the prompt, or the code.
+
+### Bot commands
 
 ```bash
-# Start all services (monitor + ollama + cron)
-docker-compose up -d
-
-# View logs
-docker-compose logs -f
-
-# Run manually
-docker-compose exec monitor investment-monitor --type regular
+docker compose exec bot investment-robo status              # recent runs
+docker compose exec bot investment-robo playbook            # prompt, settings, and rules in force
+docker compose exec bot investment-robo changes             # change log with dates and verdicts
+docker compose exec bot investment-robo playbook-undo 7     # undo change 7 and keep the others
+docker compose exec bot investment-robo playbook-rollback 3 # put all of version 3 back in force
+docker compose exec bot investment-robo close-paper XYZ 41.50 # close a delisted paper holding
+docker compose exec bot investment-robo spend               # Claude spend this month
+docker compose exec bot investment-robo pause               # stop all trades; resume starts them
+docker compose exec bot investment-robo resume-buying       # lift the drawdown stop
+docker compose exec bot investment-robo check-safety        # examine the Public.com account
 ```
 
-### Option C: Raspberry Pi robo advisor (one-line install + auto-update)
+### Go live
 
-The autonomous robo advisor ships as a self-contained Pi deployment (Debian/systemd,
-ARM64). One line provisions everything — a dedicated service user, venv + lockfile, Ollama
-with RAM guardrails, the systemd bundle, and a credential wizard:
+CAUTION: Public.com has no sandbox. After these steps, the orders use real money.
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/dashpes/Archie/main/scripts/install.sh | sudo bash
-```
+1. Set `PUBLIC_API_TOKEN` in `.env`.
+2. Run `docker compose run --rm bot investment-robo check-safety`. Make sure that it reports a cash-only account.
+3. Set `dry_run: false` in `config/robo.yaml`.
+4. Set `ROBO_FORCE_DRY_RUN=false` in `.env`.
+5. Run `docker compose up -d bot`.
 
-For a **private repo** (or to manage the code yourself), clone/scp it to `/opt/financewatchdog`
-first and run `sudo FW_NO_CLONE=1 FW_USER=$USER bash scripts/install.sh`. Details:
-`systemd/pi/README.md`. Trading stays in **dry-run** until you set `ROBO_FORCE_DRY_RUN=false`
-in `.env` **and** `dry_run: false` in `config/robo.yaml`.
+A withdrawal of 25% or more of the account value sets off the drawdown stop. Run `resume-buying` after a large deposit or withdrawal.
 
-#### Update pipeline (tag-gated, not `main`)
+The live bot sells only the positions that it bought. The paper positions do not move to the live account.
 
-A deployed Pi runs `financewatchdog-autoupdate.timer` **daily at 06:15 local**, which runs
-`scripts/auto_update.sh`. It deploys the **latest strict-semver git tag** (`vX.Y.Z`) — **not
-raw `main`**. So a commit to `main` never auto-reaches a box trading real money until you cut
-a release tag. To ship an update:
+### Limits of the paper account
 
-```bash
-# 1. merge your change to main (via PR)
-# 2. cut the release tag — THIS is what the Pi pulls:
-git tag v0.1.2 && git push origin v0.1.2
-# the Pi applies it at the next 06:15, or trigger it immediately:
-ssh <user>@<pi> 'cd /opt/financewatchdog && scripts/auto_update.sh --restart'
-```
+- The paper account fills each order at the Yahoo quote, with 0.05% slippage.
+- It adds each dividend on the ex-date. A real account gets the cash some days later.
 
-Each `auto_update.sh` run: `git fetch --tags` → resolve the newest `vX.Y.Z` (pre-releases like
-`-rc1` excluded) → no-op if already on it, else `git checkout --force <tag>` → reinstall deps
-(network-resilient pip, from `requirements.lock` when present) → **on a dependency failure it
-rolls back and does NOT restart** (never a half-updated trader) → restart the robo units.
+## Safety guarantees
 
-Caveats:
-- **systemd unit / schedule changes are not auto-applied** — re-run `sudo bash scripts/install.sh`
-  (the updater logs a `NOTE` when a release touches `systemd/pi/`).
-- Git-based auto-update needs the Pi to have **read access to the repo** (a GitHub deploy key);
-  without it the installer leaves the timer off and you update by re-copying + reinstalling.
+These hold in code, not in configuration:
 
-### Schedule Overview
-
-| Schedule | Command | Purpose |
-|----------|---------|---------|
-| Every 4h (weekdays) | `--type regular` | Collect data, send urgent alerts |
-| Daily 7am | `--type digest` | Daily summary email |
-| Sunday 6pm | `--type weekly` | AI-powered weekly synthesis |
-
-## Local LLM Setup (Ollama)
-
-For AI-powered news relevance scoring:
-
-```bash
-# Install Ollama
-curl -fsSL https://ollama.com/install.sh | sh
-
-# Pull a small model
-ollama pull phi3:mini
-
-# Start service
-sudo systemctl enable --now ollama
-```
-
-The system gracefully degrades if Ollama isn't available.
-
-## Project Structure
-
-```
-Archie/
-├── src/investment_monitor/
-│   ├── config.py           # Configuration loading
-│   ├── main.py              # Main orchestrator
-│   ├── cli.py               # Command-line interface
-│   ├── models/              # Pydantic models
-│   │   ├── portfolio.py     # Portfolio/Holding models
-│   │   └── alerts.py        # Alert config models
-│   ├── storage/             # Database layer
-│   │   ├── database.py      # SQLite/SQLAlchemy setup
-│   │   ├── models.py        # ORM models
-│   │   └── operations.py    # CRUD operations
-│   ├── collectors/          # Data collectors
-│   │   ├── base.py          # Base with rate limiting
-│   │   ├── prices.py        # yfinance prices
-│   │   ├── insider.py       # SEC Form 4
-│   │   ├── news.py          # RSS feeds
-│   │   ├── earnings.py      # Earnings calendar
-│   │   └── etf_holdings.py  # ETF compositions
-│   ├── alerts/              # Alert engine
-│   │   ├── engine.py        # Main alert processor
-│   │   ├── rules.py         # Alert rule implementations
-│   │   ├── priority.py      # Priority classification
-│   │   └── dedup.py         # Deduplication
-│   ├── notifications/       # Notification system
-│   │   ├── base.py          # Abstract channel
-│   │   ├── console.py       # Console/log output
-│   │   ├── manager.py       # Routing by priority
-│   │   └── digest.py        # Digest formatting
-│   └── analysis/            # AI integration
-│       ├── local_llm.py     # Ollama client
-│       ├── news_processor.py # News relevance scoring
-│       └── claude_api.py    # Weekly synthesis
-├── config/                  # Configuration files
-├── data/                    # SQLite database
-├── logs/                    # Log files
-├── tests/                   # Test suite (534 tests)
-├── systemd/                 # Systemd service files
-├── Dockerfile
-└── docker-compose.yaml
-```
+1. The bot refuses to run unless the account is a cash account with no margin.
+2. The bot never moves money. No deposit, withdrawal, or transfer is wrapped.
+3. The bot is long-only. A sell is capped at the held quantity.
+4. Every order sends `useMargin=false`. Stop, option, and crypto order shapes are rejected.
+5. A buy can never exceed settled cash. Sale proceeds are not reused in the same run.
+6. Every order passes the guardrail gate, then the broker preflight, before placement.
+7. Dry-run is the default, and `ROBO_FORCE_DRY_RUN` is an independent kill switch.
+8. A fall of 25% from the peak stops all buys until the operator runs `resume-buying`. The bot keeps the holdings.
+9. Claude calls stop when the monthly spend at list price reaches `monthly_api_budget_usd`. The news labels are not in this total.
+10. Every proposal, gate decision, preflight, and placement is appended to `logs/robo_audit.jsonl`.
 
 ## Development
 
 ```bash
-# Install dev dependencies
-pip install -e ".[dev]"
-
-# Run tests
-pytest tests/ -v
-
-# Run specific test file
-pytest tests/test_alerts.py -v
-
-# Run with coverage
-pytest --cov=investment_monitor tests/
+python3 -m venv .venv && source .venv/bin/activate
+pip install -e ".[ai,robo,dev]"
+pytest -q
+ruff check src tests
 ```
-
-## Adding Slack/Email Notifications
-
-The notification system is designed for easy extension. To add Slack:
-
-1. Create `src/investment_monitor/notifications/slack.py`
-2. Implement the `NotificationChannel` interface
-3. Add to `NotificationManager` in `main.py`
-
-Example:
-```python
-from slack_sdk.webhook import WebhookClient
-from .base import NotificationChannel, AlertMessage
-
-class SlackChannel(NotificationChannel):
-    name = "slack"
-
-    def __init__(self, webhook_url: str):
-        self.client = WebhookClient(webhook_url)
-
-    async def send(self, message: AlertMessage) -> bool:
-        response = self.client.send(text=f"*{message.title}*\n{message.body}")
-        return response.status_code == 200
-```
-
-## Robo Advisor
-
-A locally-run, autonomous robo advisor that manages a small **cash-only** Public.com
-brokerage account. On a schedule it rebalances a **long-only** portfolio of stocks/ETFs
-toward a target allocation. A local LLM (Ollama) only *proposes* trades; a deterministic
-**guardrail gate** validates every order before it can reach the broker. The advisor can
-**never** trade on margin, short, write options, or move money — by construction.
-
-> Fund it with money you can afford to lose. The structural guarantees below prevent the
-> account from going below $0, but markets can still lose you the full deposit.
-
-### Safety guarantees (enforced in code, not by the model)
-
-1. **Cash account only** — startup refuses to run unless `brokerageAccountType == CASH`.
-2. **No money movement** — no deposit/withdraw/transfer is ever wrapped or called.
-3. **Long-only** — sells are capped at held quantity; no shorting.
-4. **No options / margin / leverage** — every order sends `useMargin=false`, and preflight
-   `marginRequirement` must be 0. Stop/option/crypto order shapes are rejected.
-5. **Spend ≤ settled cash** — buy cost (incl. a fee buffer) can't exceed settled cash;
-   sale proceeds are treated as unsettled and never reused within a run.
-6. **Order-type & symbol allowlists**, plus per-run / per-day / per-order size caps.
-7. **Dry-run by default** with an independent `ROBO_FORCE_DRY_RUN` env kill-switch.
-8. **Full append-only audit log** (`logs/robo_audit.jsonl`) of every proposal, gate
-   decision, preflight, and placed/simulated order.
-
-The LLM proposes; the gate disposes. See `src/investment_monitor/robo/gate.py` and its
-exhaustive tests in `tests/test_robo_gate.py`.
-
-### Setup (human steps)
-
-1. Open/confirm a **Public cash account** (margin OFF) and fund it.
-2. Generate a Public **API secret** (Settings → Security → API, 2FA required) and put it in
-   `.env` as `PUBLIC_API_TOKEN`.
-3. Install the broker SDK extra: `pip install -e '.[robo,ai]'`.
-4. `cp config/robo.yaml.example config/robo.yaml` and edit your target allocation + caps.
-5. (Optional) pull a JSON/tool-capable Ollama model (e.g. `qwen2.5`, `llama3.1`) and set
-   `ollama_model` in `config/robo.yaml`. Otherwise the rebalance is computed deterministically.
-
-### Usage
-
-```bash
-# Confirm the account is cash-only and print balances (exits non-zero on margin).
-investment-robo check-safety            # add --raw to dump payloads and verify field mapping
-
-# Run one rebalance in DRY-RUN (default): logs the orders it *would* place.
-investment-robo run --dry-run
-
-# Show recent runs (and orders for one run).
-investment-robo status
-investment-robo status --run-id <RUN_ID>
-
-# Go live (ALL must be true): config dry_run:false, ROBO_FORCE_DRY_RUN=false, and --live.
-investment-robo run --live --yes
-
-# Text yourself a portfolio + P&L summary (read-only; runs daily on the schedule).
-investment-robo daily-summary
-```
-
-There is **no Public.com paper-trading sandbox** — when live, orders are real money. Keep
-`dry_run: true` and watch a week of simulated runs before flipping anything.
-
-### iMessage notifications (macOS)
-
-The robo texts you through Messages.app on three events: **trades executed**, **run
-errors** (a refused/failed/errored run — a silently dead trader is the worst outcome),
-and a **daily summary** of value and P&L. It's opt-in and fail-open — notification
-problems can never affect trading, and with `IMESSAGE_TO` unset the path is a no-op.
-
-```bash
-# 1. In .env, set the recipient (your phone number or Apple ID email):
-#      IMESSAGE_TO=+15551234567
-#      IMESSAGE_NOTIFY_PAPER=false   # set true to also be texted on paper placements
-# 2. Verify the setup (this triggers the one-time macOS Automation permission prompt):
-investment-robo notify-test
-```
-
-Requirements: Messages.app signed in to iMessage, and Automation permission for the
-runner to control Messages (System Settings > Privacy & Security > Automation — granted
-the first time, e.g. via `notify-test`). Live trades and run errors notify regardless of
-mode; paper/dry-run placements stay quiet unless `IMESSAGE_NOTIFY_PAPER=true`. On macOS,
-`scripts/robo-schedule.sh install` adds a `robo-summary` job that runs `daily-summary` at
-13:15 PT Mon–Fri (just after the close).
-
-### Scheduling
-
-Copy `systemd/investment-robo.{service,timer}` to `/etc/systemd/system/`, set your user,
-then `systemctl enable --now investment-robo.timer`. Default cadence is weekly Monday
-~09:35 (server local time — set the host to America/New_York or adjust). The timer runs
-`investment-robo run`, which stays in dry-run until you explicitly enable live trading.
 
 ## License
 

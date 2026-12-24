@@ -25,7 +25,7 @@ from statistics import mean, median
 
 from loguru import logger
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from investment_monitor.collectors.insider import is_junk_ticker
 from investment_monitor.config import Settings, get_settings
@@ -45,6 +45,9 @@ from investment_monitor.storage import (
     init_db,
     save_finding,
 )
+
+# A member of Congress has 45 days to report a trade.
+_CONGRESS_REPORTING_DAYS = 45
 
 # "$100,001 - $250,000" -> (100001, 250000). eFD/PTR amounts are ranges only.
 _AMOUNT_RE = re.compile(r"\$?([\d,]+)")
@@ -329,13 +332,20 @@ def gather_congress_evidence(
     the disclosure range midpoint, so a $250k-500k senator buy carries conviction
     weight while a $1k-15k token buy barely moves it. Junk/placeholder tickers
     (bonds file as '--') are dropped by the shared filter.
+
+    The window applies to the DISCLOSURE date, because a trade is not known before that.
+    A trade that is older than the window plus the 45-day reporting limit is dropped: it
+    was reported too late to have meaning. Evidence keeps the trade date, so the recency
+    factor still lowers the score of an old trade.
     """
     cutoff = today - timedelta(days=window_days)
+    disclosed = func.coalesce(CongressionalTrade.disclosure_date, CongressionalTrade.trade_date)
     rows = session.scalars(
         select(CongressionalTrade).where(
             CongressionalTrade.trade_type == "buy",
-            CongressionalTrade.trade_date >= cutoff,
-            CongressionalTrade.trade_date <= today,  # as-of safe, like insider
+            disclosed >= cutoff,
+            disclosed <= today,  # as-of safe: a later disclosure is not known yet
+            CongressionalTrade.trade_date >= cutoff - timedelta(days=_CONGRESS_REPORTING_DAYS),
         )
     ).all()
     out: list[Evidence] = []
