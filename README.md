@@ -15,6 +15,7 @@ Archie is a two-part system that runs in Docker on a home server.
 | Senate eFD | Senate trade disclosures | Daily, 06:30 ET |
 | House Clerk | House trade disclosures (electronic filings only) | Daily, 06:40 ET |
 | SEC | Fails-to-deliver balances of universe members | Daily, 06:45 ET |
+| SEC | Institutional 13F totals for each universe member, one time each quarter | Daily check, 05:45 ET |
 | FINRA API | Daily short sale volume, and short interest two times a month | Daily, 06:50 ET |
 | Public.com | Option summary for each holding and candidate (bot service) | Weekdays, 15:45 ET |
 | RSS | Market-wide headlines with cashtags | Hourly |
@@ -23,7 +24,9 @@ Archie is a two-part system that runs in Docker on a home server.
 
 The service sends at most 5 requests per second to the SEC, which is half of the permitted rate. It downloads the Form 4 filings of each day one time. The first run reads 7 trading days and takes about 15 minutes.
 
-The House trades go into the confluence detector with the Senate trades. The fails, short volume, short interest, and option data are only stored. They have no effect on a score or on the briefing.
+The House trades go into the confluence detector with the Senate trades. The 13F, fails, short volume, short interest, and option data are only stored. They have no effect on a score or on the briefing.
+
+A new 13F quarter arrives about 11 weeks after the quarter ends. The load needs about 1 GB of memory and 100 MB of temporary disk.
 
 The FINRA sources need a free API credential. Without it, the service skips them. FINRA permits non-commercial use only. To do a check of the credential, run `scripts/check_finra_api.py`. To do a check of the option data, run `scripts/check_options_shape.py` in market hours.
 

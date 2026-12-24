@@ -17,6 +17,7 @@ from investment_monitor.collectors.congress import CongressTradesCollector
 from investment_monitor.collectors.ftd import FailsToDeliverCollector
 from investment_monitor.collectors.house_ptr import HouseTradesCollector
 from investment_monitor.collectors.insider import InsiderCollector
+from investment_monitor.collectors.institutional import InstitutionalCollector
 from investment_monitor.collectors.material_events import MaterialEventsCollector
 from investment_monitor.collectors.news import NewsCollector
 from investment_monitor.collectors.prices import PriceCollector
@@ -40,7 +41,8 @@ BENCHMARK = "SPY"
 # Order matters: insider first (it defines the relevant universe), then prices for
 # that universe, then market-wide news and congress.
 FINRA_SOURCES = ("short_volume", "short_interest")
-SOURCES = ("insider", "events", "prices", "news", "congress", "house", "ftd", *FINRA_SOURCES)
+SOURCES = ("insider", "events", "prices", "news", "congress", "house", "ftd", "13f",
+           *FINRA_SOURCES)
 
 # The first run reads enough days for the 20-day average of the short volume.
 _SHORT_VOLUME_FIRST_DAYS = 25
@@ -81,6 +83,8 @@ async def collect_source(
             )
         if name == "ftd":
             return await FailsToDeliverCollector(session, settings).collect_all()
+        if name == "13f":
+            return await InstitutionalCollector(session, settings).collect_all()
         if name in FINRA_SOURCES:
             credential = {
                 "client_id": settings.finra_client_id,

@@ -71,6 +71,7 @@ from .insight_operations import (
     save_finding,
 )
 from .ftd_models import FailToDeliver
+from .institutional_models import InstitutionalHolding, InstitutionalQuarter
 from .job_models import Form4Day, JobRun, last_job_success, record_job_run
 from .manager_models import LlmCall, ManagerDecision, PlaybookChange, PlaybookVersion
 from .options_models import OptionsSummary
@@ -161,6 +162,8 @@ __all__ = [
     "LlmCall",
     # Free market data: stored only, not in a score or in the briefing
     "FailToDeliver",
+    "InstitutionalHolding",
+    "InstitutionalQuarter",
     "OptionsSummary",
     "ShortInterest",
     "ShortVolume",

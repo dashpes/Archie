@@ -47,7 +47,7 @@ def _root(
 def collect(
     source: list[str] = typer.Option(
         ["all"], "--source", "-s",
-        help="insider, events, prices, news, congress, house, ftd, short_volume, "
+        help="insider, events, prices, news, congress, house, ftd, 13f, short_volume, "
              "short_interest, or all (repeatable).",
     ),
     days_back: int = typer.Option(
@@ -197,6 +197,8 @@ def data_jobs() -> list:
             daily_at(6, 40, weekdays=MON_TO_SAT), retry_s=_RETRY_S),
         Job("ftd", py + ["collect", "--source", "ftd"],
             daily_at(6, 45, weekdays=MON_TO_SAT), retry_s=_RETRY_S),
+        Job("13f", py + ["collect", "--source", "13f"],
+            daily_at(5, 45, weekdays=MON_TO_SAT), retry_s=_RETRY_S),
         Job("finra", py + ["collect", "--source", "short_volume", "--source", "short_interest"],
             daily_at(6, 50, weekdays=MON_TO_SAT), retry_s=_RETRY_S),
         Job("label", py + ["label"], daily_at(7, 0, weekdays=MON_TO_SAT), timeout_s=1800),
