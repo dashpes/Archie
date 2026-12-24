@@ -25,7 +25,7 @@ MAX_CHANGES_PER_WEEK = 2  # calendar week, Monday to Sunday
 # setting -> (lowest, highest) value the manager may choose
 SETTING_BOUNDS: dict[str, tuple[float, float]] = {
     # Size of a new position, and cash that buys must leave, as fractions of the account.
-    "position_pct": (0.03, 0.10),
+    "position_pct": (0.05, 0.20),
     "cash_reserve_pct": (0.0, 0.50),
     # Which names are offered as candidates: how many, the lowest score, and how the five
     # factor scores combine (relative weights).
@@ -46,8 +46,8 @@ SETTING_BOUNDS: dict[str, tuple[float, float]] = {
 }
 
 SEED_SETTINGS: dict[str, float] = {
-    "position_pct": 0.06,
-    "cash_reserve_pct": 0.10,
+    "position_pct": 0.20,
+    "cash_reserve_pct": 0.05,
     "candidate_count": 25,
     "min_score": 60,
     "weight_value": 1,

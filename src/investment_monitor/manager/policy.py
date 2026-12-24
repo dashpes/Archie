@@ -17,6 +17,8 @@ from investment_monitor.robo.models import AccountState, OrderSide, ProposedOrde
 HELD = "held"
 # Treasury bill fund that holds idle cash. It counts as cash, not as a holding.
 PARKING = "SGOV"
+# Public refuses a smaller order for part of a share. Only the sale of all shares may be smaller.
+MIN_ORDER = Decimal("5")
 # A smaller change of the parked amount, as a fraction of the account, is not worth an order.
 _PARKING_MIN_CHANGE = Decimal("0.02")
 
@@ -103,7 +105,9 @@ def build_plan(
             call.outcome = "reentry_cooldown"
         elif buys_this_week >= config.max_new_buys_per_week:
             call.outcome = "weekly_buy_limit"
-        elif size <= 0 or size > spendable:
+        elif size < MIN_ORDER:
+            call.outcome = "below_minimum_order"
+        elif size > spendable:
             call.outcome = "cash_reserve"
         elif size > ready:
             call.outcome = "cash_not_ready"  # too much of it is parked
@@ -139,7 +143,7 @@ def parking_order(
     total = account.total_value
     target = total * min(max(_dec(target_pct), Decimal("0")), Decimal("100")) / 100
     change = target - shares * price
-    smallest = total * _PARKING_MIN_CHANGE
+    smallest = max(total * _PARKING_MIN_CHANGE, MIN_ORDER)
     reason = f"Keep {target / total:.0%} of the account in {PARKING}, where idle cash earns interest."
     if change > 0:
         amount = min(change, cash).quantize(Decimal("0.01"), ROUND_DOWN)

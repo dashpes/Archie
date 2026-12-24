@@ -129,6 +129,8 @@ The bot runs at 10:30 ET on each trading day. If that run fails, it tries again 
 
 A sell closes the full position. A buy opens a new position. There are no partial sells and no additions to a position. This rule prevents the daily weight changes that caused too many trades in the earlier version.
 
+A buy is 20% of the account at the start. The manager can change this between 5% and 20%. Public.com refuses an order below $5 for part of a share, so the account must have at least $25 for a buy of 20%.
+
 The bot can take a profit at any time after a gain of 10%. Below that gain, it must hold a position for 30 days, unless the loss is 10% or more.
 
 ### Idle cash
@@ -138,7 +140,7 @@ SGOV is a fund of US Treasury bills with a maturity of three months or less. It 
 - SGOV counts as cash. It uses no weekly buy, and the 30-day hold does not apply.
 - The size limits for one stock do not apply. The settled-cash limit and the daily order limit apply.
 - Cash from a sale of SGOV settles on the next trading day. Then it can buy a stock.
-- The bot ignores a change of less than 2% of the account.
+- The bot ignores a change of less than 2% of the account, or less than $5.
 - To stop new buys of SGOV, add it to `blocklist` in `config/robo.yaml`.
 
 ### Self-improvement

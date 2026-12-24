@@ -105,7 +105,7 @@ def settings(tmp_path):
 
 @pytest.fixture
 def config():
-    return RoboConfig(caps=RoboCaps(max_order_pct=0.10, max_positions=15, max_per_name_weight=0.15))
+    return RoboConfig(caps=RoboCaps(max_order_pct=0.20, max_positions=15, max_per_name_weight=0.30))
 
 
 def seed_scores(day: date, *tickers):
@@ -148,7 +148,7 @@ def test_paper_buy_is_filled_and_shows_up_as_a_holding(settings, config, headlin
     assert held["gain_pct"] == 9.9  # 10% less the paper slippage
     assert held["invalidation"] == "Margins fall."
     assert [c["ticker"] for c in briefing["candidates"]] == ["BBB"]
-    assert float(result.total_value) == pytest.approx(10_059.67, abs=0.01)
+    assert float(result.total_value) == pytest.approx(10_198.90, abs=0.01)
     assert headline_requests[1] == ["AAA", "BBB"]
 
 
@@ -216,7 +216,7 @@ def test_a_split_changes_shares_not_value(settings, config):
     result = decide(settings, config, FakeClaude(answer()), MONDAY + timedelta(days=2),
                     {**PRICES, "AAA": Decimal("25")},
                     splits={"AAA": [(date(2026, 11, 3), Decimal("4"))]})
-    assert float(result.total_value) == pytest.approx(9_999.70, abs=0.01)
+    assert float(result.total_value) == pytest.approx(9_999.00, abs=0.01)
 
 
 def test_drawdown_stops_buys_until_the_owner_resumes(settings, config):
@@ -240,18 +240,18 @@ WITH_SGOV = {**PRICES, "SGOV": Decimal("100")}
 
 
 def test_idle_cash_is_parked_after_the_stock_buys(settings, config):
-    result = decide(settings, config, FakeClaude(answer(("AAA", "buy"), parked=80)), prices=WITH_SGOV)
+    result = decide(settings, config, FakeClaude(answer(("AAA", "buy"), parked=50)), prices=WITH_SGOV)
     assert (result.num_proposed, result.num_accepted, result.num_placed) == (2, 2, 2)
     assert outcomes(result.run_id) == {"AAA": "executed"}  # parking is not a stock call
     with get_session() as session:
         orders = [(o.symbol, o.notional) for o in executed_orders(session, paper=True)]
-    assert orders == [("AAA", 600.0), ("SGOV", 8000.0)]
+    assert orders == [("AAA", 2000.0), ("SGOV", 5000.0)]
 
-    claude = FakeClaude(answer(("BBB", "buy"), parked=80))
+    claude = FakeClaude(answer(("BBB", "buy"), parked=50))
     result = decide(settings, config, claude, MONDAY + timedelta(days=1), WITH_SGOV)
     briefing = json.loads(claude.requests[0]["messages"][0]["content"])
     assert [h["ticker"] for h in briefing["holdings"]] == ["AAA"]
-    assert briefing["account"]["parked_cash_pct"] == 80.0
+    assert briefing["account"]["parked_cash_pct"] == 50.0
     # Parked cash fills the reserve, so the last ready cash can buy. No new SGOV order.
     assert result.num_placed == 1 and outcomes(result.run_id)["BBB"] == "executed"
 
@@ -350,7 +350,7 @@ def test_live_cannot_sell_what_the_owner_bought(settings, config):
     result = decide(settings, config, FakeClaude(answer(("OWN", "sell"), ("AAA", "buy"))),
                     live_broker=broker)
     assert outcomes(result.run_id) == {"OWN": "not_bought_by_bot", "AAA": "executed"}
-    assert [(o.symbol, o.notional) for o in broker.placed] == [("AAA", Decimal("120.00"))]
+    assert [(o.symbol, o.notional) for o in broker.placed] == [("AAA", Decimal("400.00"))]
 
 
 def test_unconfirmed_live_order_ends_the_run_and_is_never_sent_again(settings, config):
@@ -485,6 +485,15 @@ def test_buy_limits():
     assert plan_for("buy", days=60, sold_days_ago=31) == ""
     assert plan_for("buy", days=60, sold_days_ago=31, buys=3) == "weekly_buy_limit"
     assert plan_for("buy", days=60, sold_days_ago=31, stopped=True) == "drawdown_stop"
+
+
+def test_no_buy_below_the_minimum_order_of_public(settings, config):
+    config.manager.paper_cash = 24.0
+    result = decide(settings, config, FakeClaude(answer(("AAA", "buy"), parked=10)), prices=WITH_SGOV)
+    assert outcomes(result.run_id) == {"AAA": "below_minimum_order"} and result.num_placed == 0
+    config.manager.paper_cash = 50.0
+    result = decide(settings, config, FakeClaude(answer(("AAA", "buy"))), MONDAY + timedelta(days=1))
+    assert outcomes(result.run_id) == {"AAA": "executed"}
 
 
 def test_drawdown_stop_latches():
