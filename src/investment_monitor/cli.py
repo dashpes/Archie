@@ -47,7 +47,8 @@ def _root(
 def collect(
     source: list[str] = typer.Option(
         ["all"], "--source", "-s",
-        help="insider, events, prices, news, congress, or all (repeatable).",
+        help="insider, events, prices, news, congress, house, ftd, short_volume, "
+             "short_interest, or all (repeatable).",
     ),
     days_back: int = typer.Option(
         1, "--days-back", help="Recent business days of SEC indexes to ingest; dedup makes overlap safe.",
@@ -174,6 +175,10 @@ def prune() -> None:
     typer.echo(f"Prune complete ({sum(deleted.values()):,} rows removed).")
 
 
+# These sources change one time each day or less, so a retry each minute is only load.
+_RETRY_S = 6 * 3600
+
+
 def data_jobs() -> list:
     """The data service schedule (US Eastern)."""
     from investment_monitor.scheduler import MON_TO_SAT, Job, daily_at, every, weekly_at
@@ -187,6 +192,13 @@ def data_jobs() -> list:
                   "--source", "prices", "--source", "congress", "--days-back", "3"],
             daily_at(6, 30, weekdays=MON_TO_SAT), timeout_s=3600,
         ),
+        # One job for each site, so that a failure at one does not repeat the others.
+        Job("house", py + ["collect", "--source", "house"],
+            daily_at(6, 40, weekdays=MON_TO_SAT), retry_s=_RETRY_S),
+        Job("ftd", py + ["collect", "--source", "ftd"],
+            daily_at(6, 45, weekdays=MON_TO_SAT), retry_s=_RETRY_S),
+        Job("finra", py + ["collect", "--source", "short_volume", "--source", "short_interest"],
+            daily_at(6, 50, weekdays=MON_TO_SAT), retry_s=_RETRY_S),
         Job("label", py + ["label"], daily_at(7, 0, weekdays=MON_TO_SAT), timeout_s=1800),
         Job("insights", py + ["insights"], daily_at(7, 15, weekdays=MON_TO_SAT), timeout_s=600),
         Job("fundamentals", py + ["fundamentals"], daily_at(5, 30, weekdays=MON_TO_SAT), timeout_s=3600),

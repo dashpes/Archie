@@ -787,11 +787,13 @@ def test_ledger_ignores_a_live_order_that_never_filled(settings):
         assert replay(executed_orders(session, paper=False)).holdings == {}
 
 
-def test_bot_schedule_has_three_decision_slots_and_two_reviews():
+def test_bot_schedule_has_three_decision_slots_options_and_two_reviews():
     from investment_monitor.robo.cli import bot_jobs
 
     jobs = {j.name: j for j in bot_jobs()}
-    assert set(jobs) == {"decide-1030", "decide-1130", "decide-1230", "review-wed", "review-sat"}
+    assert set(jobs) == {
+        "decide-1030", "decide-1130", "decide-1230", "options", "review-wed", "review-sat",
+    }
     assert jobs["decide-1030"].due(MONDAY, None)
     assert not jobs["decide-1030"].due(MONDAY + timedelta(hours=2), None)
     saturday = datetime(2026, 11, 7, 10, 0, tzinfo=ET)

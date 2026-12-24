@@ -42,6 +42,7 @@ class Job:
     argv: list[str]
     due: Due
     timeout_s: int = 1800
+    retry_s: int = 0  # wait after a failure; 0 tries again at the next tick
 
 
 @dataclass(frozen=True)
@@ -153,11 +154,14 @@ def serve(
     # Before the first job too: the catch-up pass after a new install can take an hour.
     _beat(settings, role)
     streak: dict[str, int] = {}
+    retry_at: dict[str, datetime] = {}
     ticks = 0
     while max_ticks is None or ticks < max_ticks:
         ticks += 1
         for job in jobs:
             now = now_fn()
+            if job.name in retry_at and now < retry_at[job.name]:
+                continue
             with get_session() as session:
                 last_ok = last_job_success(session, job.name)
             if last_ok is not None:
@@ -171,6 +175,7 @@ def serve(
                 streak[job.name] = 0
             else:
                 streak[job.name] = streak.get(job.name, 0) + 1
+                retry_at[job.name] = now + timedelta(seconds=job.retry_s)
                 if streak[job.name] % FAILURE_STREAK == 0:
                     notify(
                         settings,

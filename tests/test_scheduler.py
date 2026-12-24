@@ -151,3 +151,16 @@ def test_serve_success_resets_the_streak(tmp_path):
     init_db(settings.db_path)
     with get_session() as s:
         assert [r.return_code for r in s.query(JobRun).order_by(JobRun.id)] == [1, 1, 0, 1, 1]
+
+
+def test_serve_waits_retry_s_after_a_failure(tmp_path):
+    settings, runs = _settings(tmp_path), []
+    clock = iter(MON_0800 + timedelta(minutes=m) for m in (0, 1, 59, 60))
+
+    def _run(argv, **_):
+        runs.append(argv)
+        return subprocess.CompletedProcess(argv, 1, stdout="", stderr="")
+
+    serve([Job("a", ["a"], every(1), retry_s=3600)], role="data", settings=settings,
+          now_fn=lambda: next(clock), run_fn=_run, notify_fn=MagicMock(), max_ticks=4, tick_s=0)
+    assert len(runs) == 2  # at 0 and at 60 minutes

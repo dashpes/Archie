@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 from typer.testing import CliRunner
 
+from investment_monitor.broad_collect import SOURCES
 from investment_monitor.cli import app, data_jobs
 from investment_monitor.collectors.base import CollectorResult
 
@@ -31,7 +32,7 @@ def test_collect_default_runs_all_sources(tmp_path):
     ) as run:
         out = runner.invoke(app, ["collect", "--days-back", "2"])
     assert out.exit_code == 0, out.output
-    assert run.call_args.kwargs["sources"] == ("insider", "events", "prices", "news", "congress")
+    assert run.call_args.kwargs["sources"] == SOURCES
     assert run.call_args.kwargs["days_back"] == 2
 
 
@@ -81,7 +82,7 @@ def test_data_jobs_cover_every_source_and_are_unique():
     names = [j.name for j in jobs]
     assert len(names) == len(set(names))
     argv = " ".join(" ".join(j.argv) for j in jobs)
-    for source in ("insider", "events", "prices", "news", "congress"):
+    for source in SOURCES:
         assert source in argv
     assert {"label", "insights", "universe", "prune", "fundamentals", "score"} <= set(names)
 

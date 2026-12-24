@@ -9,7 +9,7 @@ Usage:
     investment-robo notify-test
     investment-robo backtest [--days N]
     investment-robo prune
-    investment-robo decide / review / serve
+    investment-robo decide / review / collect-options / serve
     investment-robo resume-buying
     investment-robo playbook / changes / playbook-rollback VERSION / spend
 
@@ -431,6 +431,44 @@ def decide(
         typer.echo(result.message)
 
 
+@app.command("collect-options")
+def collect_options(
+    config: Path = typer.Option(None, "--config", "-c", help="Config directory"),
+) -> None:
+    """Store the option summary of each holding and candidate. Reads market data only."""
+    import asyncio
+    from datetime import date
+
+    from investment_monitor.collectors.options import OptionsCollector
+    from investment_monitor.manager import context, playbook
+    from investment_monitor.manager.ledger import executed_orders, replay
+    from investment_monitor.manager.policy import PARKING
+
+    settings, cfg = get_settings(), _load_config(config)
+    if not settings.public_api_token:
+        typer.echo("PUBLIC_API_TOKEN is not set: no option data.")
+        return
+    init_db(settings.db_path)
+    broker = PublicBroker(
+        api_token=settings.public_api_token, account_id=cfg.account_id,
+        base_url=settings.public_api_base_url, dry_run=True,
+    )
+    with get_session() as session:
+        engine = playbook.current(session, _utc_now()).settings
+        held = {
+            ticker for paper in (True, False)
+            for ticker in replay(executed_orders(session, paper=paper)).holdings
+        } - {PARKING}
+        candidates = context.pick_candidates(session, engine, exclude=held, today=date.today())
+        session.commit()  # do not hold a read transaction during the downloads
+        result = asyncio.run(
+            OptionsCollector(session, settings, broker.client).collect_all([*held, *candidates])
+        )
+    typer.echo(str(result))
+    if not result.success:
+        raise typer.Exit(code=1)
+
+
 @app.command("review")
 def review(
     config: Path = typer.Option(None, "--config", "-c", help="Config directory"),
@@ -462,7 +500,11 @@ def bot_jobs() -> list:
         Job("review-wed", py + ["review"], weekly_at(2, 18, 0, max_lateness_s=3600), timeout_s=1800),
         Job("review-sat", py + ["review"], weekly_at(5, 10, 0, max_lateness_s=3600), timeout_s=1800),
     ]
-    return [*slots, *reviews]
+    # Near the close, when the volume of the day is almost complete. One try each day.
+    options = Job("options", py + ["collect-options"],
+                  daily_at(15, 45, weekdays=WEEKDAYS, max_lateness_s=600),
+                  timeout_s=600, retry_s=3600)
+    return [*slots, options, *reviews]
 
 
 @app.command("serve")

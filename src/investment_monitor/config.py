@@ -40,6 +40,11 @@ class Settings(BaseSettings):
     # rate-limit or block an anonymous/placeholder agent.
     sec_contact_email: str = ""
 
+    # FINRA Query API credential ("Public" type) for short volume and short interest.
+    # Blank skips both sources: the FINRA terms do not permit access without it.
+    finra_client_id: str = ""
+    finra_client_secret: str = ""
+
     # News sentiment labeler: ollama (local), anthropic (Claude Haiku), or none.
     # A headline is labeled once; "none" leaves rows NULL for a later backfill.
     news_llm: Literal["ollama", "anthropic", "none"] = "ollama"

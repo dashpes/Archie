@@ -14,12 +14,17 @@ from loguru import logger
 
 from investment_monitor.collectors.base import CollectorResult
 from investment_monitor.collectors.congress import CongressTradesCollector
+from investment_monitor.collectors.ftd import FailsToDeliverCollector
+from investment_monitor.collectors.house_ptr import HouseTradesCollector
 from investment_monitor.collectors.insider import InsiderCollector
 from investment_monitor.collectors.material_events import MaterialEventsCollector
 from investment_monitor.collectors.news import NewsCollector
 from investment_monitor.collectors.prices import PriceCollector
+from investment_monitor.collectors.short_interest import ShortInterestCollector
+from investment_monitor.collectors.short_volume import ShortVolumeCollector
 from investment_monitor.config import Settings, get_settings
 from investment_monitor.storage import get_session, get_universe_tickers, init_db
+from investment_monitor.storage.short_volume import stored_trade_dates
 
 # Prices cover the research universe plus insider-active names (capped), fetched
 # incrementally; a name with thin history is backfilled two years so momentum
@@ -34,7 +39,11 @@ BENCHMARK = "SPY"
 
 # Order matters: insider first (it defines the relevant universe), then prices for
 # that universe, then market-wide news and congress.
-SOURCES = ("insider", "events", "prices", "news", "congress")
+FINRA_SOURCES = ("short_volume", "short_interest")
+SOURCES = ("insider", "events", "prices", "news", "congress", "house", "ftd", *FINRA_SOURCES)
+
+# The first run reads enough days for the 20-day average of the short volume.
+_SHORT_VOLUME_FIRST_DAYS = 25
 
 
 async def collect_source(
@@ -66,6 +75,23 @@ async def collect_source(
             return await CongressTradesCollector(session, settings).collect_all(
                 days_back=max(7, days_back)
             )
+        if name == "house":
+            return await HouseTradesCollector(session, settings).collect_all(
+                days_back=max(14, days_back)
+            )
+        if name == "ftd":
+            return await FailsToDeliverCollector(session, settings).collect_all()
+        if name in FINRA_SOURCES:
+            credential = {
+                "client_id": settings.finra_client_id,
+                "client_secret": settings.finra_client_secret,
+            }
+            if name == "short_interest":
+                return await ShortInterestCollector(session, settings, **credential).collect_all()
+            first_run = not stored_trade_dates(session)
+            return await ShortVolumeCollector(session, settings, **credential).collect_all(
+                days_back=_SHORT_VOLUME_FIRST_DAYS if first_run else max(5, days_back)
+            )
     raise ValueError(f"unknown source {name!r}; expected one of {SOURCES}")
 
 
@@ -84,6 +110,9 @@ async def run_broad_collection(
     init_db(settings.db_path)
     results: list[CollectorResult] = []
     for name in sources or SOURCES:
+        if name in FINRA_SOURCES and not (settings.finra_client_id and settings.finra_client_secret):
+            logger.info(f"broad-collect: {name} skipped, no FINRA API credential")
+            continue
         started = datetime.now()
         try:
             results.append(

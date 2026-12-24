@@ -70,9 +70,13 @@ from .insight_operations import (
     get_recent_findings,
     save_finding,
 )
+from .ftd_models import FailToDeliver
 from .job_models import Form4Day, JobRun, last_job_success, record_job_run
 from .manager_models import LlmCall, ManagerDecision, PlaybookChange, PlaybookVersion
+from .options_models import OptionsSummary
 from .retention import RetentionConfig, prune_old_data
+from .short_interest_models import ShortInterest
+from .short_volume import ShortVolume
 
 __all__ = [
     # Database
@@ -155,6 +159,11 @@ __all__ = [
     "PlaybookChange",
     "ManagerDecision",
     "LlmCall",
+    # Free market data: stored only, not in a score or in the briefing
+    "FailToDeliver",
+    "OptionsSummary",
+    "ShortInterest",
+    "ShortVolume",
     # Scheduler job runs
     "Form4Day",
     "JobRun",

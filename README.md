@@ -13,11 +13,19 @@ Archie is a two-part system that runs in Docker on a home server.
 | SEC EDGAR | 8-K material events | Daily, 06:30 ET |
 | Yahoo Finance | Daily OHLCV for insider-active names | Daily, 06:30 ET |
 | Senate eFD | Senate trade disclosures | Daily, 06:30 ET |
+| House Clerk | House trade disclosures (electronic filings only) | Daily, 06:40 ET |
+| SEC | Fails-to-deliver balances of universe members | Daily, 06:45 ET |
+| FINRA API | Daily short sale volume, and short interest two times a month | Daily, 06:50 ET |
+| Public.com | Option summary for each holding and candidate (bot service) | Weekdays, 15:45 ET |
 | RSS | Market-wide headlines with cashtags | Hourly |
 | Wikipedia | S&P 500 and Nasdaq-100 membership | Sunday, 05:00 ET |
 | Yahoo Finance | Fundamentals for the stalest universe members, 150 per run | Daily, 05:30 ET |
 
 The service sends at most 5 requests per second to the SEC, which is half of the permitted rate. It downloads the Form 4 filings of each day one time. The first run reads 7 trading days and takes about 15 minutes.
+
+The House trades go into the confluence detector with the Senate trades. The fails, short volume, short interest, and option data are only stored. They have no effect on a score or on the briefing.
+
+The FINRA sources need a free API credential. Without it, the service skips them. FINRA permits non-commercial use only. To do a check of the credential, run `scripts/check_finra_api.py`. To do a check of the option data, run `scripts/check_options_shape.py` in market hours.
 
 Immediately before the decision, the bot also fetches this data from Yahoo Finance:
 
@@ -100,6 +108,7 @@ Secrets and environment settings live in `.env`. See `.env.example` for each key
 |---|---|
 | `SMTP_*`, `EMAIL_FROM`, `EMAIL_TO` | Email for trade confirmations and failures. Gmail needs an App Password. |
 | `SEC_CONTACT_EMAIL` | Contact in the SEC EDGAR User-Agent. Set it to your email. |
+| `FINRA_CLIENT_ID`, `FINRA_CLIENT_SECRET` | FINRA API credential. Blank skips short volume and short interest. |
 | `OLLAMA_HOST` | Ollama endpoint for the sentiment labeler. |
 | `PUBLIC_API_TOKEN` | Public.com API secret for the bot. |
 | `ROBO_FORCE_DRY_RUN` | Kill switch. Keep `true` until you go live. |
